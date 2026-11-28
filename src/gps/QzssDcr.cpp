@@ -2007,7 +2007,7 @@ bool formatDcrMessage(const uint8_t *frame, DecodedQzssMessages &messages)
     const char *status = cancelled ? " 【取消】" : std::strcmp(kind, "訂正") == 0 ? " 【訂正】" : "";
     const char *categorySeparator = training || *status || weatherCleared ? "" : " ";
     char header[DCR_CHAT_CAPACITY - DCR_CHAT_PART_NUMBER_RESERVE - 2];
-    const int headerLength = std::snprintf(header, sizeof(header), "DCR%s%s%s%s%s %s", training ? " 【訓練・試験】" : "", status,
+    const int headerLength = std::snprintf(header, sizeof(header), "みちびきDCR%s%s%s%s%s %s", training ? " 【訓練・試験】" : "", status,
                                            weatherCleared ? " 【解除】" : "", categorySeparator, category, issuedText);
     if (headerLength < 0 || static_cast<size_t>(headerLength) >= sizeof(header))
         return false;
@@ -2404,7 +2404,7 @@ bool formatDcxChatMessage(const uint8_t *frame, DecodedQzssMessages &messages)
     const bool showSeverity = severity && !test && !cleared && !jAlert;
 
     char header[DCR_CHAT_CAPACITY - DCR_CHAT_PART_NUMBER_RESERVE - 2];
-    const int headerLength = std::snprintf(header, sizeof(header), "DCX %s%s", status, category);
+    const int headerLength = std::snprintf(header, sizeof(header), "みちびきDCX %s%s", status, category);
     if (headerLength < 0 || static_cast<size_t>(headerLength) >= sizeof(header))
         return false;
     DcrChat chat(messages, header);
