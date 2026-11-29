@@ -1245,13 +1245,14 @@ static_assert(MAX_DECODED_QZSS_MESSAGES <= 99);
 class DcrChat
 {
   public:
-    DcrChat(DecodedQzssMessages &messages, std::string_view header) : messages(messages), header(header)
+    DcrChat(DecodedQzssMessages &messages, std::string_view header)
+        : messages(messages), header(header), typeHeader(header.substr(0, header.find(' ')))
     {
         messages.count = 0;
         startPart();
     }
 
-    size_t bodyCapacity() const { return DCR_CHAT_CAPACITY - header.size() - DCR_CHAT_PART_NUMBER_RESERVE - 2; }
+    size_t bodyCapacity() const { return DCR_CHAT_CAPACITY - activeHeader().size() - DCR_CHAT_PART_NUMBER_RESERVE - 2; }
 
     template <typename... Args> bool append(const char *format, Args... args)
     {
@@ -1266,7 +1267,7 @@ class DcrChat
     {
         constexpr std::string_view FULLWIDTH_SPACE = "　";
         constexpr std::string_view IDEOGRAPHIC_COMMA = "、";
-        const size_t bodyStart = header.size() + 1;
+        const size_t bodyStart = activeHeader().size() + 1;
         const size_t capacity = bodyCapacity();
         while (!text.empty()) {
             const size_t index = messages.count - 1;
@@ -1341,8 +1342,8 @@ class DcrChat
             if (length < 0 || static_cast<size_t>(length) >= sizeof(part))
                 return false;
 
-            char *tail = messages.text[i] + header.size();
-            std::memmove(tail + length, tail, messages.length[i] - header.size() + 1);
+            char *tail = messages.text[i] + typeHeader.size();
+            std::memmove(tail + length, tail, messages.length[i] - typeHeader.size() + 1);
             std::memcpy(tail, part, length);
             messages.length[i] += length;
         }
@@ -1350,21 +1351,25 @@ class DcrChat
     }
 
   private:
+    std::string_view activeHeader() const { return messages.count == 1 ? header : typeHeader; }
+
     bool startPart()
     {
         if (messages.count == MAX_DECODED_QZSS_MESSAGES)
             return false;
+        const std::string_view partHeader = messages.count == 0 ? header : typeHeader;
         const size_t index = messages.count++;
         char *text = messages.text[index];
-        std::memcpy(text, header.data(), header.size());
-        text[header.size()] = '\n';
-        text[header.size() + 1] = '\0';
-        messages.length[index] = static_cast<uint16_t>(header.size() + 1);
+        std::memcpy(text, partHeader.data(), partHeader.size());
+        text[partHeader.size()] = '\n';
+        text[partHeader.size() + 1] = '\0';
+        messages.length[index] = static_cast<uint16_t>(partHeader.size() + 1);
         return true;
     }
 
     DecodedQzssMessages &messages;
     std::string_view header;
+    std::string_view typeHeader;
 };
 
 const char *dcrName(DcrCode table, uint64_t code, const char *fallback)
@@ -2005,7 +2010,7 @@ bool formatDcrMessage(const uint8_t *frame, DecodedQzssMessages &messages)
     const char *status = cancelled ? " 【取消】" : std::strcmp(kind, "訂正") == 0 ? " 【訂正】" : "";
     const char *categorySeparator = training || *status || weatherCleared ? "" : " ";
     char header[DCR_CHAT_CAPACITY - DCR_CHAT_PART_NUMBER_RESERVE - 2];
-    const int headerLength = std::snprintf(header, sizeof(header), "みちびきDCR%s%s%s%s%s %s", training ? " 【訓練・試験】" : "", status,
+    const int headerLength = std::snprintf(header, sizeof(header), "DCR%s%s%s%s%s %s", training ? " 【訓練・試験】" : "", status,
                                            weatherCleared ? " 【解除】" : "", categorySeparator, category, issuedText);
     if (headerLength < 0 || static_cast<size_t>(headerLength) >= sizeof(header))
         return false;
@@ -2402,7 +2407,7 @@ bool formatDcxChatMessage(const uint8_t *frame, DecodedQzssMessages &messages)
     const bool showSeverity = severity && !test && !cleared && !jAlert;
 
     char header[DCR_CHAT_CAPACITY - DCR_CHAT_PART_NUMBER_RESERVE - 2];
-    const int headerLength = std::snprintf(header, sizeof(header), "みちびきDCX %s%s", status, category);
+    const int headerLength = std::snprintf(header, sizeof(header), "DCX %s%s", status, category);
     if (headerLength < 0 || static_cast<size_t>(headerLength) >= sizeof(header))
         return false;
     DcrChat chat(messages, header);
