@@ -1041,6 +1041,9 @@ void Power::powerCommandsCheck()
 void Power::reboot()
 {
     notifyReboot.notifyObservers(NULL);
+#if defined(HAS_QZSS_DCR) && HAS_SCREEN
+    messageStore.saveToFlash();
+#endif
 #if !MESHTASTIC_EXCLUDE_WAYPOINT
     waypointStore.saveToFlash();
 #endif

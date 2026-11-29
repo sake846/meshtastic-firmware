@@ -8,13 +8,16 @@
 #include "QzssDcr.h"
 #include "QzssDcrCodeTables.h"
 #include "QzssMunicipalityNames.h"
+#include "QzssReportId.h"
 #include "SPILock.h"
 #include "SafeFile.h"
 #include "UptimeClock.h"
+#include "concurrency/OSThread.h"
 #include "gps/RTC.h"
 #include "mesh/Channels.h"
 #include "mesh/MeshService.h"
 #include "mesh/NodeDB.h"
+#include "mesh/RadioTxHook.h"
 #include "mesh/Router.h"
 #include "mesh/Throttle.h"
 #include "mesh/TypeConversions.h"
@@ -23,9 +26,14 @@
 #ifdef MESHTASTIC_ENCRYPTED_STORAGE
 #include "security/EncryptedStorage.h"
 #endif
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <cstdio>
 #include <cstring>
+#include <deque>
+#include <iterator>
+#include <string>
 #include <string_view>
 #include <time.h>
 
@@ -40,7 +48,7 @@ constexpr uint32_t CRC24Q_POLY = 0x864CFB;
 constexpr uint32_t CRC24_MASK = 0xFFFFFF;
 constexpr uint8_t L1S_PREAMBLES[] = {0x53, 0x9A, 0xC6};
 constexpr uint32_t SETTINGS_MAGIC = 0x515A4C31;
-constexpr uint8_t SETTINGS_VERSION = 1;
+constexpr uint8_t SETTINGS_VERSION = 2;
 constexpr uint32_t CAPTURE_TIMEOUT_MS = 15000;
 constexpr uint32_t DIAGNOSTIC_LOG_INTERVAL_MS = 30000;
 constexpr uint32_t NODE_HEARD_UPDATE_INTERVAL_MS = 10000;
@@ -48,13 +56,20 @@ constexpr uint32_t MESSAGE_DEDUP_INTERVAL_MS = 60 * 60 * 1000;
 constexpr uint8_t MAX_MICHIBIKI_SV_ID = MAX_QZSS_SATELLITES;
 constexpr uint8_t QZSS_L1CA_SIG_ID = 0;
 constexpr uint8_t QZSS_L1S_SIG_ID = 1;
-// Keep full MT frames for an hour; increase if the window can exceed this volume.
-constexpr size_t RECENT_MESSAGE_CAPACITY = 128;
+constexpr size_t RECENT_MESSAGE_CAPACITY = 256;
+constexpr uint32_t FORWARD_WAIT_MS = 6000;
+constexpr uint32_t MULTIPART_TIMEOUT_MS = 6000;
+constexpr uint32_t TX_QUEUE_TIMEOUT_MS = 6000;
+constexpr size_t MAX_PENDING_REPORTS = 8;
+constexpr size_t MAX_RECEIVED_REPORTS = 8;
 
 struct RecentMtFrame {
     uint64_t fingerprint;
     uint32_t receivedAtMs;
-    bool used;
+    uint16_t displayedParts;
+    bool used : 1;
+    bool onLoRa : 1;
+    bool displayComplete : 1;
 };
 
 std::atomic<uint8_t> diagnosticQzssCno[MAX_MICHIBIKI_SV_ID] = {};
@@ -68,6 +83,8 @@ bool hasNodeHeardUpdate = false;
 uint8_t channelIndex = NO_CHANNEL;
 RecentMtFrame recentMtFrames[RECENT_MESSAGE_CAPACITY] = {};
 std::atomic<bool> enabled{true};
+std::atomic<bool> forwardingEnabled{false};
+std::atomic<bool> cancelForwarding{false};
 std::atomic<bool> m10Detected{false};
 std::atomic<bool> settingsLoaded{false};
 std::atomic<bool> parserResetPending{false};
@@ -100,7 +117,8 @@ struct SettingsRecord {
     uint32_t magic;
     uint8_t version;
     uint8_t enabled;
-    uint16_t reserved;
+    uint8_t forwarding;
+    uint8_t reserved;
 };
 
 void loadSettings()
@@ -132,16 +150,19 @@ void loadSettings()
         file.close();
     }
 
-    if (bytesRead == sizeof(record) && record.magic == SETTINGS_MAGIC && record.version == SETTINGS_VERSION &&
-        record.reserved == 0)
+    if (bytesRead == sizeof(record) && record.magic == SETTINGS_MAGIC && record.reserved == 0 &&
+        ((record.version == 1 && record.forwarding == 0) || record.version == SETTINGS_VERSION)) {
         enabled.store(record.enabled != 0);
+        forwardingEnabled.store(record.forwarding == 1);
+    }
 #endif
 }
 
 bool saveSettings()
 {
 #ifdef FSCom
-    const SettingsRecord record = {SETTINGS_MAGIC, SETTINGS_VERSION, static_cast<uint8_t>(enabled.load()), 0};
+    const SettingsRecord record = {SETTINGS_MAGIC, SETTINGS_VERSION, static_cast<uint8_t>(enabled.load()),
+                                   static_cast<uint8_t>(forwardingEnabled.load()), 0};
 #ifdef MESHTASTIC_ENCRYPTED_STORAGE
     if (EncryptedStorage::isLockdownActive()) {
         if (!EncryptedStorage::isUnlocked()) {
@@ -236,7 +257,8 @@ uint32_t crc24q(const uint8_t *frame)
 
 std::atomic<uint16_t> qzssSatelliteData[MAX_MICHIBIKI_SV_ID] = {};
 
-// This local-only identity attributes DCR chat without making QZSS a radio peer.
+// This local-only identity attributes DCR chat without making QZSS a radio
+// peer.
 bool isMichibikiNode(const meshtastic_NodeInfoLite *node)
 {
     if (!node || node->num != MICHIBIKI_NODE_NUM || !nodeInfoLiteHasUser(node) ||
@@ -322,33 +344,25 @@ void recordMichibikiReception()
     sendMichibikiIdentityToPhone();
 }
 
-uint64_t mtFrameFingerprint(const uint8_t *frame)
+RecentMtFrame &rememberReport(uint64_t fingerprint, uint32_t seenAt)
 {
-    uint64_t hash = 14695981039346656037ULL;
-    const auto addByte = [&hash](uint8_t byte) { hash = (hash ^ byte) * 1099511628211ULL; };
-    // The preamble, trailing reserved bits and CRC do not identify a report.
-    for (uint16_t bit = 8; bit < 220; ++bit)
-        addByte(getBit(frame, bit));
-    return hash;
-}
-
-bool isDuplicateMtFrame(const uint8_t *frame)
-{
-    const uint64_t fingerprint = mtFrameFingerprint(frame);
     const uint32_t now = Time::getMillis();
     size_t availableIndex = RECENT_MESSAGE_CAPACITY;
     size_t oldestIndex = RECENT_MESSAGE_CAPACITY;
     uint32_t oldestAge = 0;
 
     for (size_t i = 0; i < RECENT_MESSAGE_CAPACITY; ++i) {
-        const RecentMtFrame &recent = recentMtFrames[i];
+        RecentMtFrame &recent = recentMtFrames[i];
         if (!recent.used || Throttle::hasElapsed(recent.receivedAtMs, MESSAGE_DEDUP_INTERVAL_MS)) {
             if (availableIndex == RECENT_MESSAGE_CAPACITY)
                 availableIndex = i;
             continue;
         }
-        if (recent.fingerprint == fingerprint)
-            return true;
+        if (recent.fingerprint == fingerprint) {
+            if (now - seenAt < now - recent.receivedAtMs)
+                recent.receivedAtMs = seenAt;
+            return recent;
+        }
 
         const uint32_t age = now - recent.receivedAtMs;
         if (oldestIndex == RECENT_MESSAGE_CAPACITY || age > oldestAge) {
@@ -359,8 +373,7 @@ bool isDuplicateMtFrame(const uint8_t *frame)
 
     if (availableIndex == RECENT_MESSAGE_CAPACITY)
         availableIndex = oldestIndex;
-    recentMtFrames[availableIndex] = {fingerprint, now, true};
-    return false;
+    return recentMtFrames[availableIndex] = {fingerprint, seenAt, 0, true, false, false};
 }
 
 const char *dcxHazardText(uint32_t code)
@@ -898,6 +911,7 @@ struct DecodedQzssMessages {
     char text[MAX_DECODED_QZSS_MESSAGES][meshtastic_Constants_DATA_PAYLOAD_LEN];
     uint16_t length[MAX_DECODED_QZSS_MESSAGES];
     uint8_t count;
+    uint8_t tailReserve;
 };
 
 bool appendDecodedQzssLine(DecodedQzssMessages &messages, const char *line)
@@ -1196,7 +1210,8 @@ time_t findDcrEventEpoch(time_t reportEpoch, unsigned day, unsigned hour, unsign
     const struct tm reportUtc = *reportUtcValue;
     time_t eventEpoch = 0;
     uint64_t closestDistance = UINT64_MAX;
-    // The event fields omit month and year, so choose the matching date nearest the report time.
+    // The event fields omit month and year, so choose the matching date nearest
+    // the report time.
     for (int monthOffset = -1; monthOffset <= 1; ++monthOffset) {
         struct tm monthStart = reportUtc;
         monthStart.tm_mday = 1;
@@ -1252,7 +1267,7 @@ class DcrChat
         startPart();
     }
 
-    size_t bodyCapacity() const { return DCR_CHAT_CAPACITY - activeHeader().size() - DCR_CHAT_PART_NUMBER_RESERVE - 2; }
+    size_t bodyCapacity() const { return DCR_CHAT_CAPACITY - activeHeader().size() - DCR_CHAT_PART_NUMBER_RESERVE - messages.tailReserve - 2; }
 
     template <typename... Args> bool append(const char *format, Args... args)
     {
@@ -1267,9 +1282,9 @@ class DcrChat
     {
         constexpr std::string_view FULLWIDTH_SPACE = "　";
         constexpr std::string_view IDEOGRAPHIC_COMMA = "、";
-        const size_t bodyStart = activeHeader().size() + 1;
-        const size_t capacity = bodyCapacity();
         while (!text.empty()) {
+            const size_t bodyStart = activeHeader().size() + 1;
+        const size_t capacity = bodyCapacity();
             const size_t index = messages.count - 1;
             const size_t used = messages.length[index];
             const bool hasBody = used > bodyStart;
@@ -2630,6 +2645,279 @@ bool isDcxNullMessage(const uint8_t *frame)
            getBits64(frame, 99, 47) == 0 && getBits64(frame, 146, 64) == 0 && getBits(frame, 210, 10) == 0;
 }
 
+struct PendingReport {
+    uint64_t id;
+    uint32_t due;
+    uint8_t nextPart = 0;
+    std::deque<std::string> parts;
+};
+
+struct IncomingPart {
+    std::string text;
+    PacketId packetId = 0;
+};
+
+struct IncomingReport {
+    NodeNum sender;
+    uint8_t channel;
+    uint8_t total;
+    bool loRa;
+    uint32_t lastPartAt;
+    std::array<IncomingPart, MAX_DECODED_QZSS_MESSAGES> parts;
+};
+
+std::deque<PendingReport> pendingReports;
+std::deque<IncomingReport> incomingReports;
+std::atomic<PacketId> queuedPacket{0};
+enum class TxResult : uint8_t { Pending, Sending, Sent, Released };
+std::atomic<TxResult> txResult{TxResult::Pending};
+uint32_t queuedAt = 0;
+bool historyRestored = false;
+
+bool canForward()
+{
+    return enabled.load() && forwardingEnabled.load() && !cancelForwarding.load();
+}
+
+bool isQzssChannel(uint8_t index)
+{
+    if (index >= channelFile.channels_count)
+        return false;
+    const auto &channel = channels.getByIndex(index);
+    return channel.role != meshtastic_Channel_Role_DISABLED && channel.has_settings &&
+           std::strcmp(channel.settings.name, CHANNEL_NAME) == 0;
+}
+
+uint16_t partBit(uint8_t part)
+{
+    return static_cast<uint16_t>(1U << (part - 1));
+}
+
+bool allPartsDisplayed(const RecentMtFrame &report, uint8_t total)
+{
+    const uint32_t mask = (1U << total) - 1;
+    return (report.displayedParts & mask) == mask;
+}
+
+void cancelMatchingReport(uint64_t id);
+
+bool publishChat(std::string_view text, NodeNum sender, uint8_t channel, bool loRa, PacketId id = 0)
+{
+    auto *packet = router->allocForSending();
+    if (!packet)
+        return false;
+    packet->from = sender;
+    packet->channel = channel;
+    if (id)
+        packet->id = id;
+    packet->transport_mechanism = loRa ? meshtastic_MeshPacket_TransportMechanism_TRANSPORT_LORA
+                                       : meshtastic_MeshPacket_TransportMechanism_TRANSPORT_INTERNAL;
+    packet->decoded.portnum = meshtastic_PortNum_TEXT_MESSAGE_APP;
+    packet->decoded.payload.size = text.size();
+    std::memcpy(packet->decoded.payload.bytes, text.data(), text.size());
+#if HAS_SCREEN || defined(MESHTASTIC_INCLUDE_NICHE_GRAPHICS)
+    messageStore.tryAddFromPacket(*packet);
+#endif
+    service->sendToPhone(packet);
+    return true;
+}
+
+void restoreChatHistory()
+{
+    if (historyRestored)
+        return;
+#if (HAS_SCREEN || defined(MESHTASTIC_INCLUDE_NICHE_GRAPHICS)) && ENABLE_MESSAGE_PERSISTENCE
+    const uint32_t epoch = getValidTime(RTCQuality::RTCQualityDevice, true);
+    if (!epoch)
+        return;
+    const uint32_t now = Time::getMillis();
+    const auto &messages = messageStore.getMessages();
+    for (auto tail = messages.begin(); tail != messages.end(); ++tail) {
+        ChatPart part;
+        if (tail->isBootRelative || tail->timestamp > epoch || (epoch - tail->timestamp) >= MESSAGE_DEDUP_INTERVAL_MS / 1000 ||
+            !isQzssChannel(tail->channelIndex) ||
+            !parseChatPart({MessageStore::getText(*tail), tail->textLength}, MAX_DECODED_QZSS_MESSAGES, part) || !part.hasId)
+            continue;
+
+        auto &report = rememberReport(part.id, now - (epoch - tail->timestamp) * 1000);
+        report.displayedParts |= partBit(part.number);
+        report.onLoRa |= tail->receivedViaLoRa;
+        if (tail->receivedViaLoRa)
+            cancelMatchingReport(part.id);
+        for (auto previous = tail; previous != messages.begin() && part.number > 1;) {
+            --previous;
+            if (previous->sender != tail->sender || previous->channelIndex != tail->channelIndex)
+                continue;
+            ChatPart earlier;
+            if (!parseChatPart({MessageStore::getText(*previous), previous->textLength}, MAX_DECODED_QZSS_MESSAGES, earlier) ||
+                earlier.total != part.total || earlier.number >= part.number || earlier.hasId)
+                break;
+            report.displayedParts |= partBit(earlier.number);
+            part.number = earlier.number;
+        }
+        report.displayComplete |= allPartsDisplayed(report, part.total);
+    }
+#endif
+    historyRestored = true;
+}
+
+class ForwardingThread : public concurrency::OSThread, private RadioTxHook
+{
+  public:
+    ForwardingThread() : concurrency::OSThread("QZSS forward") {}
+
+  private:
+    PreTxAction beforeTransmit(RadioInterface *, meshtastic_MeshPacket *packet) override
+    {
+        return packet && isFromUs(packet) && packet->id == queuedPacket.load() && !canForward() ? PRETX_DROP : PRETX_SEND;
+    }
+
+    void onTransmit(const meshtastic_MeshPacket *packet, bool completed) override
+    {
+        if (packet->id == queuedPacket.load() && isFromUs(packet))
+            txResult.store(completed ? TxResult::Sent : TxResult::Sending);
+    }
+
+    void packetReleased(RadioInterface *, const meshtastic_MeshPacket *packet) override
+    {
+        if (packet->id == queuedPacket.load() && isFromUs(packet) && txResult.load() != TxResult::Sent)
+            txResult.store(TxResult::Released);
+    }
+
+    int32_t runOnce() override;
+};
+
+ForwardingThread *forwardingThread = nullptr;
+
+void wakeForwarding()
+{
+    if (forwardingThread)
+        forwardingThread->setIntervalFromNow(0);
+}
+
+void cancelMatchingReport(uint64_t id)
+{
+    for (auto report = pendingReports.begin(); report != pendingReports.end(); ++report) {
+        if (report->id != id)
+            continue;
+        if (report == pendingReports.begin()) {
+            if (const auto packetId = queuedPacket.exchange(0))
+                service->cancelSending(packetId);
+        }
+        pendingReports.erase(report);
+        return;
+    }
+}
+
+void publishIncoming(const IncomingReport &incoming, const ChatPart &last)
+{
+    auto &report = rememberReport(last.id, Time::getMillis());
+    if (incoming.loRa) {
+        report.onLoRa = true;
+        cancelMatchingReport(last.id);
+    }
+    if (report.displayComplete)
+        return;
+    const bool firstDisplay = report.displayedParts == 0;
+    bool displayed = false;
+    for (uint8_t i = 0; i < incoming.total; ++i) {
+        const auto mask = partBit(i + 1);
+        const auto &part = incoming.parts[i];
+        if (!part.text.empty() && !(report.displayedParts & mask) &&
+            publishChat(part.text, incoming.sender, incoming.channel, incoming.loRa, part.packetId)) {
+            report.displayedParts |= mask;
+            displayed = true;
+        }
+    }
+    report.displayComplete = allPartsDisplayed(report, incoming.total);
+    if (firstDisplay && displayed && externalNotificationModule)
+        externalNotificationModule->startNotification();
+}
+
+int32_t ForwardingThread::runOnce()
+{
+    restoreChatHistory();
+    for (auto incoming = incomingReports.begin(); incoming != incomingReports.end();) {
+        if (Throttle::hasElapsed(incoming->lastPartAt, MULTIPART_TIMEOUT_MS)) {
+            incoming = incomingReports.erase(incoming);
+        } else {
+            ++incoming;
+        }
+    }
+
+    if (cancelForwarding.exchange(false) || !canForward() || !isQzssChannel(channelIndex)) {
+        if (const auto id = queuedPacket.exchange(0)) {
+            if (txResult.load() == TxResult::Sent && !pendingReports.empty() &&
+                pendingReports.front().nextPart + 1 == pendingReports.front().parts.size())
+                rememberReport(pendingReports.front().id, Time::getMillis()).onLoRa = true;
+            service->cancelSending(id);
+        }
+        pendingReports.clear();
+    }
+    if (pendingReports.empty())
+        return incomingReports.empty() ? 1000 : 25;
+
+    if (const auto id = queuedPacket.load()) {
+        const auto result = txResult.load();
+        if (result == TxResult::Sending)
+            return 25;
+        if (result == TxResult::Pending) {
+            if (!Throttle::hasElapsed(queuedAt, TX_QUEUE_TIMEOUT_MS))
+                return 25;
+            service->cancelSending(id);
+            LOG_WARN("QZSS transfer expired in LoRa queue");
+        }
+        queuedPacket.store(0);
+        auto &report = pendingReports.front();
+        if (result == TxResult::Sent) {
+            if (++report.nextPart == report.parts.size()) {
+                rememberReport(report.id, Time::getMillis()).onLoRa = true;
+                pendingReports.pop_front();
+            }
+        } else {
+            pendingReports.pop_front();
+        }
+    }
+    if (pendingReports.empty())
+        return incomingReports.empty() ? 1000 : 25;
+
+    if (std::any_of(incomingReports.begin(), incomingReports.end(), [](const auto &report) { return report.loRa; }))
+        return 25;
+
+    if (pendingReports.front().nextPart == 0) {
+        const uint32_t now = Time::getMillis();
+        const auto ready = std::find_if(pendingReports.begin(), pendingReports.end(),
+                                        [now](const auto &report) { return Throttle::deadlinePassedAt(now, report.due); });
+        if (ready == pendingReports.end()) {
+            uint32_t wait = FORWARD_WAIT_MS;
+            for (const auto &report : pendingReports)
+                wait = std::min(wait, report.due - now);
+            return wait;
+        }
+        std::rotate(pendingReports.begin(), ready, std::next(ready));
+    }
+
+    const auto &report = pendingReports.front();
+    if (auto *packet = router->allocForSending()) {
+        packet->channel = channelIndex;
+        packet->hop_limit = 0;
+        packet->want_ack = false;
+        packet->decoded.portnum = meshtastic_PortNum_TEXT_MESSAGE_APP;
+        const auto &text = report.parts[report.nextPart];
+        packet->decoded.payload.size = text.size();
+        std::memcpy(packet->decoded.payload.bytes, text.data(), text.size());
+        queuedAt = Time::getMillis();
+        txResult.store(TxResult::Pending);
+        queuedPacket.store(packet->id);
+        if (service->sendToMesh(packet) != ERRNO_OK) {
+            queuedPacket.store(0);
+            pendingReports.pop_front();
+            LOG_WARN("Could not queue QZSS LoRa transfer");
+        }
+    }
+    return 25;
+}
+
 void publishFrame(const uint8_t *payload)
 {
     if (payload[0] == 5) {
@@ -2714,38 +3002,59 @@ void publishFrame(const uint8_t *payload)
         return;
 
     const bool canPublish = channelIndex != NO_CHANNEL && router && service;
-    if (canPublish && isDuplicateMtFrame(frame)) {
-        LOG_DEBUG_GPS("QZSS MT%u duplicate suppressed", static_cast<unsigned>(messageType));
-        return;
-    }
-
-    // GPS parsing is single-threaded; keep this multi-kilobyte buffer off the loop task stack.
-    static DecodedQzssMessages messages;
     if (!canPublish)
         return;
 
-    if (!(messageType == 43 ? formatDcrMessage(frame, messages) : formatDcxChatMessage(frame, messages)))
+    restoreChatHistory();
+    const uint64_t id = reportId(frame);
+    auto &report = rememberReport(id, now);
+    const bool needsForwarding =
+        canForward() && !report.onLoRa &&
+        std::none_of(pendingReports.begin(), pendingReports.end(), [id](const auto &pending) { return pending.id == id; });
+    if (!needsForwarding && report.displayComplete)
         return;
 
-    for (uint8_t i = 0; i < messages.count; ++i) {
-        meshtastic_MeshPacket *packet = router->allocForSending();
-        if (!packet)
-            continue;
-        packet->channel = channelIndex;
-        packet->decoded.portnum = meshtastic_PortNum_TEXT_MESSAGE_APP;
-        packet->decoded.payload.size = messages.length[i];
-        std::memcpy(packet->decoded.payload.bytes, messages.text[i], messages.length[i]);
-        packet->decoded.want_response = false;
-        if (qzssNodeRegistered)
-            packet->from = MICHIBIKI_NODE_NUM;
-
-#if HAS_SCREEN || defined(MESHTASTIC_INCLUDE_NICHE_GRAPHICS)
-        messageStore.tryAddFromPacket(*packet);
-#endif
-        service->sendToPhone(packet);
+    // Keep the multi-kilobyte buffer off the loop task stack.
+    static DecodedQzssMessages messages;
+    const auto format = [&] {
+        return messageType == 43 ? formatDcrMessage(frame, messages) : formatDcxChatMessage(frame, messages);
+    };
+    messages.tailReserve = 0;
+    if (!format())
+        return;
+    if (messages.length[messages.count - 1] + REPORT_ID_SUFFIX_SIZE >= DCR_CHAT_CAPACITY) {
+        messages.tailReserve = REPORT_ID_SUFFIX_SIZE;
+        if (!format())
+            return;
     }
-    if (externalNotificationModule)
+    const auto tail = messages.count - 1;
+    if (!appendReportId(messages.text[tail], DCR_CHAT_CAPACITY, messages.length[tail], id))
+        return;
+
+    const bool firstDisplay = report.displayedParts == 0;
+    bool displayed = false;
+
+    for (uint8_t i = 0; i < messages.count; ++i) {
+        const auto mask = partBit(i + 1);
+        if (!report.displayComplete && !(report.displayedParts & mask) &&
+            publishChat({messages.text[i], messages.length[i]}, qzssNodeRegistered ? MICHIBIKI_NODE_NUM : nodeDB->getNodeNum(),
+                        channelIndex, false)) {
+            report.displayedParts |= mask;
+            displayed = true;
+        }
+    }
+    report.displayComplete |= allPartsDisplayed(report, messages.count);
+    if (firstDisplay && displayed && externalNotificationModule)
         externalNotificationModule->startNotification();
+
+    if (needsForwarding && pendingReports.size() < MAX_PENDING_REPORTS) {
+        auto &pending = pendingReports.emplace_back(PendingReport{id, now + static_cast<uint32_t>(random(FORWARD_WAIT_MS + 1))});
+        for (uint8_t i = 0; i < messages.count; ++i)
+            pending.parts.emplace_back(messages.text[i], messages.length[i]);
+        wakeForwarding();
+    } else if (needsForwarding) {
+        LOG_WARN("QZSS forwarding buffer full");
+    }
 }
 
 void processUbxMessage()
@@ -2796,6 +3105,83 @@ void processUbxMessage()
 
 }
 } // namespace
+
+void begin()
+{
+    setupChannel();
+    if (!forwardingThread)
+        forwardingThread = new ForwardingThread();
+    restoreChatHistory();
+}
+
+bool isMeshText(const meshtastic_MeshPacket &packet)
+{
+    if (packet.which_payload_variant != meshtastic_MeshPacket_decoded_tag ||
+        packet.decoded.portnum != meshtastic_PortNum_TEXT_MESSAGE_APP || !isBroadcast(packet.to) ||
+        !isQzssChannel(packet.channel))
+        return false;
+    const auto &payload = packet.decoded.payload;
+    ChatPart part;
+    return payload.size <= sizeof(payload.bytes) &&
+           parseChatPart({reinterpret_cast<const char *>(payload.bytes), payload.size}, MAX_DECODED_QZSS_MESSAGES, part);
+}
+
+void handleMeshText(const meshtastic_MeshPacket &packet)
+{
+    restoreChatHistory();
+    const auto &payload = packet.decoded.payload;
+    const std::string_view text{reinterpret_cast<const char *>(payload.bytes), payload.size};
+    ChatPart part;
+    if (!parseChatPart(text, MAX_DECODED_QZSS_MESSAGES, part))
+        return;
+
+    const bool loRa = packet.transport_mechanism == meshtastic_MeshPacket_TransportMechanism_TRANSPORT_LORA;
+    const uint32_t now = Time::getMillis();
+    if (part.total == 1) {
+        auto &report = rememberReport(part.id, now);
+        if (loRa) {
+            report.onLoRa = true;
+            cancelMatchingReport(part.id);
+        }
+        if (!report.displayComplete && publishChat(text, packet.from, packet.channel, loRa, packet.id)) {
+            if (report.displayedParts == 0 && externalNotificationModule)
+                externalNotificationModule->startNotification();
+            report.displayedParts |= 1;
+            report.displayComplete = true;
+        }
+        return;
+    }
+
+    auto incoming = std::find_if(incomingReports.begin(), incomingReports.end(), [&](const auto &report) {
+        return report.sender == packet.from && report.channel == packet.channel && report.loRa == loRa;
+    });
+    if (incoming != incomingReports.end() &&
+        (incoming->total != part.total ||
+         (part.number == 1 && !incoming->parts[0].text.empty() && incoming->parts[0].packetId != packet.id))) {
+        incomingReports.erase(incoming);
+        incoming = incomingReports.end();
+    }
+    if (incoming == incomingReports.end()) {
+        if (incomingReports.size() == MAX_RECEIVED_REPORTS) {
+            incomingReports.pop_front();
+        }
+        incomingReports.push_back({packet.from, packet.channel, part.total, loRa, now, {}});
+        incoming = std::prev(incomingReports.end());
+    }
+    auto &received = incoming->parts[part.number - 1];
+    if (received.text.empty()) {
+        received = {std::string(text), packet.id};
+        incoming->lastPartAt = now;
+    }
+    if (part.hasId) {
+        publishIncoming(*incoming, part);
+        incomingReports.erase(incoming);
+    } else if (loRa && !pendingReports.empty()) {
+        if (const auto queued = queuedPacket.load(); queued && service->cancelSending(queued))
+            queuedPacket.store(0);
+    }
+    wakeForwarding();
+}
 
 bool setupChannel()
 {
@@ -2908,7 +3294,8 @@ void logDiagnostics(const char *powerState)
     if (!Throttle::hasElapsed(lastDiagnosticLogMs, DIAGNOSTIC_LOG_INTERVAL_MS))
         return;
 
-    LOG_INFO("QZSS L1S/30s: SFRBX=%lu badCK=%lu large=%lu badLen=%lu otherSig=%lu L1S=%lu badWords=%lu "
+    LOG_INFO("QZSS L1S/30s: SFRBX=%lu badCK=%lu large=%lu badLen=%lu "
+             "otherSig=%lu L1S=%lu badWords=%lu "
              "PAB=%lu/%lu CRC=%lu/%lu",
              static_cast<unsigned long>(sfrbxMessages), static_cast<unsigned long>(sfrbxChecksumErrors),
              static_cast<unsigned long>(sfrbxOversizeMessages), static_cast<unsigned long>(sfrbxLengthErrors),
@@ -3021,6 +3408,8 @@ bool setEnabled(bool value)
         LOG_WARN("Failed to save QZSS L1S setting");
         return false;
     }
+    if (!value)
+        cancelForwarding.store(true);
     hasCapturedSatellite.store(false);
     hasSatelliteReport.store(false);
     for (auto &satellite : qzssSatelliteData)
@@ -3028,6 +3417,28 @@ bool setEnabled(bool value)
     for (auto &cno : diagnosticQzssCno)
         cno.store(0);
     parserResetPending.store(true);
+    return true;
+}
+
+bool isForwardingEnabled()
+{
+    loadSettings();
+    return forwardingEnabled.load();
+}
+
+bool setForwardingEnabled(bool value)
+{
+    loadSettings();
+    const bool previous = forwardingEnabled.exchange(value);
+    if (previous == value)
+        return true;
+    if (!saveSettings()) {
+        forwardingEnabled.store(previous);
+        LOG_WARN("Failed to save QZSS forwarding setting");
+        return false;
+    }
+    if (!value)
+        cancelForwarding.store(true);
     return true;
 }
 

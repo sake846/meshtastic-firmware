@@ -31,6 +31,9 @@
 #include "detect/ScanI2C.h"
 #include "error.h"
 #include "gps/RTC.h"
+#if defined(HAS_QZSS_DCR)
+#include "gps/QzssDcr.h"
+#endif
 
 #ifdef SENSECAP_INDICATOR // on the indicator run the additional serial port for the RP2040
 #include "IndicatorSerial.h"
@@ -1175,6 +1178,14 @@ void setup()
     if (screen_found.port != ScanI2C::I2CPort::NO_I2C && screen)
         screen->setup();
 #endif
+#endif
+
+#if defined(HAS_QZSS_DCR)
+#if HAS_SCREEN
+    if (!screen)
+        messageStore.loadFromFlash();
+#endif
+    QzssDcr::begin();
 #endif
 
 #if defined(SENSECAP_INDICATOR)

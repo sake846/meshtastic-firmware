@@ -36,6 +36,12 @@ bool RadioTxHooks::holdsRadio(const meshtastic_MeshPacket *p)
     return false;
 }
 
+void RadioTxHooks::onTransmit(const meshtastic_MeshPacket *p, bool completed)
+{
+    for (RadioTxHook *h = RadioTxHook::hookList; h; h = h->nextHook)
+        h->onTransmit(p, completed);
+}
+
 void RadioTxHooks::packetReleased(RadioInterface *iface, const meshtastic_MeshPacket *p)
 {
     for (RadioTxHook *h = RadioTxHook::hookList; h; h = h->nextHook)

@@ -10,6 +10,13 @@
 #include "graphics/driver/DisplayDriverConfig.h"
 #include "util/ISpiLock.h"
 
+#if defined(HAS_QZSS_DCR)
+#include "generated/ui_320x240/screens.h"
+#include "generated/ui_320x240/styles.h"
+#include "gps/QzssDcr.h"
+#include <vector>
+#endif
+
 #ifdef ARCH_PORTDUINO
 #include "PortduinoGlue.h"
 #endif
@@ -240,23 +247,26 @@ static CallbackObserver<DeviceScreen, esp_sleep_wakeup_cause_t> *endSleepObserve
 /**
  * Lends spiLock to device-ui so it can guard its own bus traffic.
  *
- * This used to be a coarse hold around the whole UI cycle in tft_task_handler(). On
- * boards where the TFT, SD card and LoRa radio share one SPI bus (T-Deck), that blocked
- * every radio operation on the main loop for an entire render+flush - tens to hundreds
- * of milliseconds while the UI animates, felt as mesh RX/TX latency. Most of that time
- * is LVGL timer work and rendering into the draw buffer, which touches no SPI at all.
+ * This used to be a coarse hold around the whole UI cycle in
+ * tft_task_handler(). On boards where the TFT, SD card and LoRa radio share one
+ * SPI bus (T-Deck), that blocked every radio operation on the main loop for an
+ * entire render+flush - tens to hundreds of milliseconds while the UI animates,
+ * felt as mesh RX/TX latency. Most of that time is LVGL timer work and
+ * rendering into the draw buffer, which touches no SPI at all.
  *
- * device-ui now takes the lock only around real transfers, so the bus is free during the
- * CPU-only majority of a redraw.
+ * device-ui now takes the lock only around real transfers, so the bus is free
+ * during the CPU-only majority of a redraw.
  *
- * Reentrant because ISpiLock requires it: device-ui guards at method granularity, so a
- * caller that already holds the bus can reach another guarded method, while spiLock is a
- * plain binary semaphore that would self-deadlock on the second take. Track the owning
- * thread and only touch the underlying lock on the outermost acquire.
+ * Reentrant because ISpiLock requires it: device-ui guards at method
+ * granularity, so a caller that already holds the bus can reach another guarded
+ * method, while spiLock is a plain binary semaphore that would self-deadlock on
+ * the second take. Track the owning thread and only touch the underlying lock
+ * on the outermost acquire.
  *
- * Only the owner writes owner/depth, and only while holding the lock, so no additional
- * synchronization is needed: a thread that does not own it either reads some other
- * thread's id or the unowned sentinel, and in both cases correctly goes on to block.
+ * Only the owner writes owner/depth, and only while holding the lock, so no
+ * additional synchronization is needed: a thread that does not own it either
+ * reads some other thread's id or the unowned sentinel, and in both cases
+ * correctly goes on to block.
  */
 class ReentrantSpiLock : public ISpiLock
 {
@@ -280,8 +290,9 @@ class ReentrantSpiLock : public ISpiLock
             depth++;
             return true;
         }
-        // A timed-out take holds nothing: claiming ownership anyway would let this thread's next
-        // lock() skip the real acquire, and its unlock() release a bus it never held.
+        // A timed-out take holds nothing: claiming ownership anyway would let this
+        // thread's next lock() skip the real acquire, and its unlock() release a
+        // bus it never held.
         if (!spiLock->lock(timeout))
             return false;
         owner = self;
@@ -314,11 +325,179 @@ class ReentrantSpiLock : public ISpiLock
 
 static ReentrantSpiLock reentrantSpiLock;
 
+#if defined(HAS_QZSS_DCR)
+namespace
+{
+lv_obj_t *qzssDialog = nullptr;
+lv_obj_t *qzssSettingsLabel = nullptr;
+lv_group_t *qzssGroup = nullptr;
+std::vector<std::pair<lv_indev_t *, lv_group_t *>> qzssPreviousGroups;
+
+void updateQzssSettingsLabel()
+{
+    lv_label_set_text_fmt(qzssSettingsLabel, "QZSS: %s/%s", QzssDcr::isEnabled() ? "On" : "Off",
+                          QzssDcr::isForwardingEnabled() ? "On" : "Off");
+}
+
+void closeQzssOnEscape(lv_event_t *event)
+{
+    if (lv_event_get_key(event) == LV_KEY_ESC)
+        lv_obj_delete_async(qzssDialog);
+}
+
+void addQzssSwitch(lv_obj_t *panel, const char *text, int y, bool reception)
+{
+    auto *label = lv_label_create(panel);
+    lv_label_set_text(label, text);
+    lv_obj_align(label, LV_ALIGN_TOP_LEFT, 0, y + 4);
+
+    auto *toggle = lv_switch_create(panel);
+    lv_obj_set_size(toggle, 50, 25);
+    lv_obj_align(toggle, LV_ALIGN_TOP_RIGHT, 0, y);
+    lv_obj_set_style_bg_color(toggle, lv_color_hex(0xb4b4b4), LV_PART_MAIN);
+    lv_obj_set_style_border_width(toggle, 2, LV_PART_MAIN);
+    lv_obj_set_style_border_color(toggle, lv_color_hex(0x606060), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(toggle, lv_color_white(), LV_PART_KNOB);
+    lv_obj_set_style_bg_color(toggle, lv_color_hex(0x67ea94), LV_PART_INDICATOR | LV_STATE_CHECKED);
+    lv_obj_set_state(toggle, LV_STATE_CHECKED, reception ? QzssDcr::isEnabled() : QzssDcr::isForwardingEnabled());
+    lv_group_add_obj(qzssGroup, toggle);
+    lv_obj_add_event_cb(toggle, closeQzssOnEscape, LV_EVENT_KEY, nullptr);
+    lv_obj_add_event_cb(
+        toggle,
+        [](lv_event_t *event) {
+            auto *target = lv_event_get_target_obj(event);
+            const bool enabled = lv_obj_has_state(target, LV_STATE_CHECKED);
+            if (lv_event_get_user_data(event)) {
+                QzssDcr::setReceptionEnabled(enabled);
+                lv_obj_set_state(target, LV_STATE_CHECKED, QzssDcr::isEnabled());
+            } else {
+                QzssDcr::setForwardingEnabled(enabled);
+                lv_obj_set_state(target, LV_STATE_CHECKED, QzssDcr::isForwardingEnabled());
+            }
+            updateQzssSettingsLabel();
+        },
+        LV_EVENT_VALUE_CHANGED, reception ? toggle : nullptr);
+}
+
+void openQzssSettings(lv_event_t *event)
+{
+    lv_event_stop_processing(event);
+    if (qzssDialog)
+        return;
+
+    qzssGroup = lv_group_create();
+    qzssDialog = lv_obj_create(lv_layer_top());
+    lv_obj_remove_style_all(qzssDialog);
+    lv_obj_set_size(qzssDialog, LV_PCT(100), LV_PCT(100));
+    lv_obj_set_style_bg_color(qzssDialog, lv_color_black(), LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(qzssDialog, LV_OPA_60, LV_PART_MAIN);
+    lv_obj_set_scrollable(qzssDialog, false);
+
+    auto *panel = lv_obj_create(qzssDialog);
+    add_style_settings_panel_style(panel);
+    auto *reference = objects.settings_screen_lock_panel;
+    lv_obj_set_style_border_width(panel, lv_obj_get_style_border_width(reference, LV_PART_MAIN), LV_PART_MAIN);
+    lv_obj_set_style_border_color(panel, lv_obj_get_style_border_color(reference, LV_PART_MAIN), LV_PART_MAIN);
+    lv_obj_set_style_radius(panel, lv_obj_get_style_radius(reference, LV_PART_MAIN), LV_PART_MAIN);
+    lv_obj_set_style_pad_all(panel, 10, LV_PART_MAIN);
+    lv_obj_set_size(panel, 228, 150);
+    lv_obj_set_scrollable(panel, false);
+    lv_obj_center(panel);
+    lv_label_set_text(lv_label_create(panel), "QZSS");
+    addQzssSwitch(panel, "L1S Reception", 25, true);
+    addQzssSwitch(panel, "LoRa Forwarding", 60, false);
+
+    auto *back = lv_button_create(panel);
+    add_style_settings_button_style(back);
+    lv_obj_set_style_shadow_width(back, 0, LV_PART_MAIN);
+    lv_obj_set_size(back, 80, 28);
+    lv_obj_align(back, LV_ALIGN_BOTTOM_MID, 0, 0);
+    auto *backLabel = lv_label_create(back);
+    lv_label_set_text(backLabel, "Back");
+    lv_obj_center(backLabel);
+    lv_group_add_obj(qzssGroup, back);
+    lv_obj_add_event_cb(back, closeQzssOnEscape, LV_EVENT_KEY, nullptr);
+    lv_obj_add_event_cb(back, [](lv_event_t *) { lv_obj_delete_async(qzssDialog); }, LV_EVENT_CLICKED, nullptr);
+
+    for (auto *input = lv_indev_get_next(nullptr); input; input = lv_indev_get_next(input)) {
+        const auto type = lv_indev_get_type(input);
+        if (type == LV_INDEV_TYPE_KEYPAD || type == LV_INDEV_TYPE_ENCODER) {
+            qzssPreviousGroups.emplace_back(input, lv_indev_get_group(input));
+            lv_indev_set_group(input, qzssGroup);
+        }
+    }
+    lv_obj_add_event_cb(
+        qzssDialog,
+        [](lv_event_t *) {
+            for (const auto &[input, group] : qzssPreviousGroups) {
+                lv_indev_set_group(input, group);
+                if (group && lv_group_get_focused(group))
+                    lv_obj_add_state(lv_group_get_focused(group), LV_STATE_FOCUSED);
+            }
+            qzssPreviousGroups.clear();
+            lv_group_delete(qzssGroup);
+            qzssGroup = nullptr;
+            qzssDialog = nullptr;
+        },
+        LV_EVENT_DELETE, nullptr);
+}
+
+void addQzssSettings()
+{
+    static bool added = false;
+    if (added || !objects.basic_settings_reset_button || !objects.home_location_button || !objects.settings_screen_lock_panel)
+        return;
+    auto *reset = objects.basic_settings_reset_button;
+    auto *group = lv_obj_get_group(reset);
+    if (!group)
+        return;
+    added = true;
+
+    auto *button = lv_button_create(lv_obj_get_parent(reset));
+    lv_obj_set_pos(button, 0, 0);
+    lv_obj_set_size(button, LV_PCT(95), 30);
+    lv_obj_set_event_bubble(button, true);
+    lv_obj_set_scroll_on_focus(button, true);
+    lv_obj_set_scroll_with_arrow(button, false);
+    add_style_settings_button_style(button);
+    lv_obj_set_style_align(button, LV_ALIGN_TOP_MID, LV_PART_MAIN);
+    lv_obj_set_style_shadow_width(button, 0, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(button, lv_color_hex(0x4db270), LV_PART_MAIN | LV_STATE_PRESSED);
+    lv_obj_set_style_text_color(button, lv_color_hex(0x015114), LV_PART_MAIN | LV_STATE_PRESSED);
+    lv_obj_move_to_index(button, lv_obj_get_index(reset));
+
+    auto *focused = lv_group_get_focused(group);
+    lv_group_add_obj(group, button);
+    for (uint32_t i = lv_group_get_obj_count(group) - 1; i > 0; --i) {
+        auto *previous = lv_group_get_obj_by_index(group, i - 1);
+        lv_group_swap_obj(button, previous);
+        if (previous == reset)
+            break;
+    }
+    if (focused)
+        lv_group_focus_obj(focused);
+
+    qzssSettingsLabel = lv_label_create(button);
+    updateQzssSettingsLabel();
+    lv_obj_set_width(qzssSettingsLabel, LV_PCT(100));
+    lv_label_set_long_mode(qzssSettingsLabel, LV_LABEL_LONG_DOT);
+    lv_obj_set_style_text_align(qzssSettingsLabel, LV_TEXT_ALIGN_CENTER, LV_PART_MAIN);
+    lv_obj_center(qzssSettingsLabel);
+    lv_obj_add_event_cb(button, openQzssSettings, LV_EVENT_CLICKED, nullptr);
+    lv_obj_add_event_cb(objects.home_location_button, openQzssSettings,
+                        static_cast<lv_event_code_t>(LV_EVENT_SHORT_CLICKED | LV_EVENT_PREPROCESS), nullptr);
+}
+} // namespace
+#endif
+
 void tft_task_handler(void *param = nullptr)
 {
     while (true) {
         // No lock held here on purpose - device-ui guards its own SPI access.
         deviceScreen->task_handler();
+#if defined(HAS_QZSS_DCR)
+        addQzssSettings();
+#endif
         deviceScreen->sleep();
     }
 }

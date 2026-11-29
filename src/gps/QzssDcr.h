@@ -2,6 +2,8 @@
 
 #include <cstdint>
 
+struct _meshtastic_MeshPacket;
+
 namespace QzssDcr
 {
 inline constexpr char SETTINGS_FILE_NAME[] = "/prefs/qzss_dcr.dat";
@@ -22,7 +24,12 @@ struct SatelliteReceptionStatus {
 };
 
 bool setupChannel();
+void begin();
 bool isEnabled();
+bool isForwardingEnabled();
+bool setForwardingEnabled(bool enabled);
+bool isMeshText(const _meshtastic_MeshPacket &packet);
+void handleMeshText(const _meshtastic_MeshPacket &packet);
 bool isUbloxM10Detected();
 bool getCapturedSatellite(uint8_t &svId, uint8_t *ageSeconds = nullptr);
 bool getSatelliteStatus(SatelliteStatus *satellites, uint8_t &count);
