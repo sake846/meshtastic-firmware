@@ -5,33 +5,30 @@
 
 namespace QzssDcr
 {
-inline constexpr std::string_view REPORT_ID_PREFIX = " [QZSS ID=";
-inline constexpr size_t REPORT_ID_HEX_DIGITS = 12;
-inline constexpr size_t REPORT_ID_SUFFIX_SIZE = REPORT_ID_PREFIX.size() + REPORT_ID_HEX_DIGITS + 1;
+inline constexpr uint64_t FNV_OFFSET = 14695981039346656037ULL;
+inline constexpr uint64_t FNV_PRIME = 1099511628211ULL;
 
-inline bool appendReportId(char *text, size_t capacity, uint16_t &length, uint64_t id)
+class ChatHash
 {
-    if (length + REPORT_ID_SUFFIX_SIZE >= capacity)
-        return false;
-
-    constexpr char hex[] = "0123456789ABCDEF";
-    auto *suffix = text + length;
-    REPORT_ID_PREFIX.copy(suffix, REPORT_ID_PREFIX.size());
-    auto *digits = suffix + REPORT_ID_PREFIX.size();
-    for (size_t i = REPORT_ID_HEX_DIGITS; i > 0; --i) {
-        digits[i - 1] = hex[id & 0xf];
-        id >>= 4;
+  public:
+    void addPart(std::string_view text)
+    {
+        for (unsigned char byte : text)
+            hash = (hash ^ byte) * FNV_PRIME;
+        // A zero byte separates chat parts and cannot occur inside a part.
+        hash *= FNV_PRIME;
     }
-    digits[REPORT_ID_HEX_DIGITS] = ']';
-    length += REPORT_ID_SUFFIX_SIZE;
-    text[length] = '\0';
-    return true;
-}
+
+    uint64_t value() const { return hash; }
+
+  private:
+    uint64_t hash = FNV_OFFSET;
+};
 
 inline uint64_t reportId(const uint8_t *frame)
 {
-    uint64_t hash = 14695981039346656037ULL;
-    const auto add = [&hash](uint8_t byte) { hash = (hash ^ byte) * 1099511628211ULL; };
+    uint64_t hash = FNV_OFFSET;
+    const auto add = [&hash](uint8_t byte) { hash = (hash ^ byte) * FNV_PRIME; };
     const bool dcx = (frame[1] >> 2) == 44;
     // MT44's SD field describes the satellites, rather than the alert.
     add(dcx ? frame[1] & 0xfc : frame[1]);
@@ -42,21 +39,39 @@ inline uint64_t reportId(const uint8_t *frame)
 }
 
 struct ChatPart {
-    uint64_t id = 0;
+    std::string_view text;
     uint8_t number = 1;
     uint8_t total = 1;
-    bool hasId = false;
+    bool dcx = false;
 };
+
+inline void stripLegacyReportId(std::string_view &text)
+{
+    constexpr std::string_view prefix = " [QZSS ID=";
+    constexpr size_t hexDigits = 12;
+    constexpr size_t suffixSize = prefix.size() + hexDigits + 1;
+    if (text.size() < suffixSize || text.back() != ']')
+        return;
+    const auto suffix = text.substr(text.size() - suffixSize);
+    if (suffix.substr(0, prefix.size()) != prefix)
+        return;
+    if (suffix.substr(prefix.size(), hexDigits).find_first_not_of("0123456789ABCDEF") == text.npos)
+        text.remove_suffix(suffixSize);
+}
 
 inline bool parseChatPart(std::string_view text, uint8_t maxParts, ChatPart &part)
 {
-    const auto header = text.substr(0, text.find('\n'));
-    if (header.substr(0, 3) != "DCR" && header.substr(0, 3) != "DCX")
+    const auto lineEnd = text.find('\n');
+    if (lineEnd == text.npos || text.find('\0') != text.npos)
+        return false;
+    const auto header = text.substr(0, lineEnd);
+    const auto type = header.substr(0, 3);
+    if ((type != "DCR" && type != "DCX") || (header.size() > 3 && header[3] != ' '))
         return false;
 
-    auto field = header.find(" (");
-    if (field != header.npos) {
-        field += 2;
+    part = {text, 1, 1, type == "DCX"};
+    if (header.substr(3, 2) == " (") {
+        size_t field = 5;
         const auto readNumber = [&](uint8_t &value) {
             unsigned number = 0;
             while (field < header.size() && header[field] >= '0' && header[field] <= '9') {
@@ -68,26 +83,13 @@ inline bool parseChatPart(std::string_view text, uint8_t maxParts, ChatPart &par
             return value != 0;
         };
         if (!readNumber(part.number) || field >= header.size() || header[field++] != '/' || !readNumber(part.total) ||
-            field >= header.size() || header[field] != ')' || part.total < 2 || part.number > part.total)
+            field >= header.size() || header[field++] != ')' || (field < header.size() && header[field] != ' ') ||
+            part.total < 2 || part.number > part.total)
             return false;
     }
 
-    if (part.number < part.total)
-        return true;
-    if (text.size() < REPORT_ID_SUFFIX_SIZE || text.back() != ']')
-        return false;
-    const auto suffix = text.substr(text.size() - REPORT_ID_SUFFIX_SIZE);
-    if (suffix.substr(0, REPORT_ID_PREFIX.size()) != REPORT_ID_PREFIX)
-        return false;
-    for (char digit : suffix.substr(REPORT_ID_PREFIX.size(), REPORT_ID_HEX_DIGITS)) {
-        if (digit >= '0' && digit <= '9')
-            part.id = (part.id << 4) | (digit - '0');
-        else if (digit >= 'A' && digit <= 'F')
-            part.id = (part.id << 4) | (digit - 'A' + 10);
-        else
-            return false;
-    }
-    part.hasId = true;
+    if (part.number == part.total)
+        stripLegacyReportId(part.text);
     return true;
 }
 } // namespace QzssDcr

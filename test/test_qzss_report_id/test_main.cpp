@@ -1,14 +1,13 @@
-// Pins reportId(), appendReportId() and parseChatPart() in
-// src/gps/QzssReportId.h. All gateways must give the same alert the same
-// number, including when the satellite designation changes. Losing the field
-// mask or accepting a truncated final ID would let the same report through
-// twice or cancel the wrong report. The suffix must also fit an exact-size
-// buffer and render the full ID on builds with a minimal printf.
+// Satellite repeats must retain the same internal ID when the satellite
+// designation changes. LoRa peers must derive their shared hash from the
+// ordered chat parts alone, including when restoring a chat with an old ID
+// suffix. Changing the text, order or part boundaries must change that hash.
 
 #include "TestUtil.h"
 #include "gps/QzssReportId.h"
 #include <cstdlib>
 
+using QzssDcr::ChatHash;
 using QzssDcr::ChatPart;
 using QzssDcr::parseChatPart;
 using QzssDcr::reportId;
@@ -44,47 +43,70 @@ void test_mt44_hash_ignores_satellite_designation()
     TEST_ASSERT_TRUE(id != reportId(frame));
 }
 
-void test_parses_split_headers_and_requires_id_on_last_part()
+void test_parses_split_headers_without_id()
 {
-    ChatPart first;
-    TEST_ASSERT_TRUE(parseChatPart("DCR (1/3) warning\ntext", 16, first));
-    TEST_ASSERT_EQUAL_UINT8(1, first.number);
-    TEST_ASSERT_EQUAL_UINT8(3, first.total);
-    TEST_ASSERT_FALSE(first.hasId);
-
-    ChatPart last;
-    TEST_ASSERT_TRUE(parseChatPart("DCR (3/3)\ntext [QZSS ID=0000A27C16B0]", 16, last));
-    TEST_ASSERT_EQUAL_UINT8(3, last.number);
-    TEST_ASSERT_TRUE(last.hasId);
-    TEST_ASSERT_TRUE(last.id == 0x0000a27c16b0ULL);
-
-    ChatPart incomplete;
-    TEST_ASSERT_FALSE(parseChatPart("DCX (3/3)\ntext [QZSS ID=0000A27C16B]", 16, incomplete));
-}
-
-void test_parses_unsplit_report_id_and_rejects_bad_part_index()
-{
-    ChatPart single;
-    TEST_ASSERT_TRUE(parseChatPart("DCX alert\ntext [QZSS ID=000000000000]", 16, single));
-    TEST_ASSERT_TRUE(single.hasId);
-    TEST_ASSERT_TRUE(single.id == 0);
-    ChatPart invalid;
-    TEST_ASSERT_FALSE(parseChatPart("DCX (4/3)\ntext", 16, invalid));
-}
-
-void test_appends_twelve_hex_digits_with_exact_capacity()
-{
-    char text[sizeof("DCX\nalert") + QzssDcr::REPORT_ID_SUFFIX_SIZE] = "DCX\nalert";
-    uint16_t length = sizeof("DCX\nalert") - 1;
-    TEST_ASSERT_FALSE(QzssDcr::appendReportId(text, sizeof(text) - 1, length, 0x0123456789abULL));
-    TEST_ASSERT_EQUAL_STRING("DCX\nalert", text);
-
-    TEST_ASSERT_TRUE(QzssDcr::appendReportId(text, sizeof(text), length, 0x0123456789abULL));
-    TEST_ASSERT_EQUAL_STRING("DCX\nalert [QZSS ID=0123456789AB]", text);
-    TEST_ASSERT_EQUAL_UINT(sizeof(text) - 1, length);
     ChatPart part;
-    TEST_ASSERT_TRUE(parseChatPart(text, 16, part));
-    TEST_ASSERT_TRUE(part.id == 0x0123456789abULL);
+    TEST_ASSERT_TRUE(parseChatPart("DCR (1/3) warning\ntext", 16, part));
+    TEST_ASSERT_EQUAL_UINT8(1, part.number);
+    TEST_ASSERT_EQUAL_UINT8(3, part.total);
+    TEST_ASSERT_FALSE(part.dcx);
+    TEST_ASSERT_TRUE(parseChatPart("DCR (3/3)\ntext", 16, part));
+    TEST_ASSERT_EQUAL_UINT8(3, part.number);
+    TEST_ASSERT_TRUE(part.text == "DCR (3/3)\ntext");
+    TEST_ASSERT_TRUE(parseChatPart("DCX alert (details)\ntext", 16, part));
+    TEST_ASSERT_EQUAL_UINT8(1, part.number);
+    TEST_ASSERT_EQUAL_UINT8(1, part.total);
+    TEST_ASSERT_TRUE(part.dcx);
+}
+
+void test_rejects_invalid_chat_parts()
+{
+    ChatPart part;
+    TEST_ASSERT_FALSE(parseChatPart("DCX (4/3)\ntext", 16, part));
+    TEST_ASSERT_FALSE(parseChatPart("DCX (1/17)\ntext", 16, part));
+    TEST_ASSERT_FALSE(parseChatPart("DCX (1/2)alert\ntext", 16, part));
+    TEST_ASSERT_FALSE(parseChatPart("DCXYZ alert\ntext", 16, part));
+    TEST_ASSERT_FALSE(parseChatPart("DCR message without newline", 16, part));
+    TEST_ASSERT_FALSE(parseChatPart({"DCX\n\0text", 9}, 16, part));
+}
+
+void test_legacy_final_suffix_does_not_change_chat_hash()
+{
+    ChatPart part;
+    TEST_ASSERT_TRUE(parseChatPart("DCX (2/2)\nalert [QZSS ID=0123456789AB]", 16, part));
+    TEST_ASSERT_TRUE(part.text == "DCX (2/2)\nalert");
+    ChatHash received;
+    received.addPart("DCX (1/2) alert\nwarning");
+    received.addPart(part.text);
+    ChatHash local;
+    local.addPart("DCX (1/2) alert\nwarning");
+    local.addPart("DCX (2/2)\nalert");
+    TEST_ASSERT_TRUE(local.value() == received.value());
+
+    TEST_ASSERT_TRUE(parseChatPart("DCX alert\ntext [QZSS ID=000000000000]", 16, part));
+    TEST_ASSERT_TRUE(part.text == "DCX alert\ntext");
+    TEST_ASSERT_TRUE(parseChatPart("DCX alert\ntext [QZSS ID=0123456789A]", 16, part));
+    TEST_ASSERT_TRUE(part.text == "DCX alert\ntext [QZSS ID=0123456789A]");
+}
+
+void test_chat_hash_keeps_text_order_and_part_boundaries()
+{
+    ChatHash original;
+    original.addPart("ab");
+    original.addPart("c");
+    ChatHash changed;
+    changed.addPart("ab");
+    changed.addPart("d");
+    ChatHash reversed;
+    reversed.addPart("c");
+    reversed.addPart("ab");
+    ChatHash differentBoundary;
+    differentBoundary.addPart("a");
+    differentBoundary.addPart("bc");
+
+    TEST_ASSERT_TRUE(original.value() != changed.value());
+    TEST_ASSERT_TRUE(original.value() != reversed.value());
+    TEST_ASSERT_TRUE(original.value() != differentBoundary.value());
 }
 
 void setup()
@@ -93,9 +115,10 @@ void setup()
     UNITY_BEGIN();
     RUN_TEST(test_mt43_hash_ignores_framing_and_keeps_alert_fields);
     RUN_TEST(test_mt44_hash_ignores_satellite_designation);
-    RUN_TEST(test_parses_split_headers_and_requires_id_on_last_part);
-    RUN_TEST(test_parses_unsplit_report_id_and_rejects_bad_part_index);
-    RUN_TEST(test_appends_twelve_hex_digits_with_exact_capacity);
+    RUN_TEST(test_parses_split_headers_without_id);
+    RUN_TEST(test_rejects_invalid_chat_parts);
+    RUN_TEST(test_legacy_final_suffix_does_not_change_chat_hash);
+    RUN_TEST(test_chat_hash_keeps_text_order_and_part_boundaries);
     std::exit(UNITY_END());
 }
 
