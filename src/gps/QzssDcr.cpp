@@ -255,8 +255,6 @@ bool registerMichibikiNode(uint8_t svId)
     const meshtastic_NodeInfoLite *existing = nodeDB->getMeshNode(nodeNum);
     if (existing && !isMichibikiNode(existing))
         return false;
-    if (!existing && nodeDB->isFull())
-        return false;
 
     meshtastic_User qzss = meshtastic_User_init_zero;
     std::snprintf(qzss.short_name, sizeof(qzss.short_name), "QZSS");
@@ -272,7 +270,7 @@ bool registerMichibikiNode(uint8_t svId)
         std::strcmp(existing->short_name, qzss.short_name) == 0)
         return true;
 
-    nodeDB->updateUser(nodeNum, qzss, channelIndex);
+    nodeDB->updateLocalUser(nodeNum, qzss, channelIndex);
     return isMichibikiNode(nodeDB->getMeshNode(nodeNum));
 }
 

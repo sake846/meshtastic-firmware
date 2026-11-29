@@ -3914,8 +3914,18 @@ int NodeDB::onReboot(void *)
  */
 bool NodeDB::updateUser(uint32_t nodeId, meshtastic_User &p, uint8_t channelIndex, bool xeddsaSigned)
 {
+    return updateUserImpl(nodeId, p, channelIndex, xeddsaSigned, false);
+}
+
+bool NodeDB::updateLocalUser(uint32_t nodeId, meshtastic_User &p, uint8_t channelIndex)
+{
+    return updateUserImpl(nodeId, p, channelIndex, false, true);
+}
+
+bool NodeDB::updateUserImpl(uint32_t nodeId, meshtastic_User &p, uint8_t channelIndex, bool xeddsaSigned, bool local)
+{
     // Checked before getOrCreateMeshNode so a refusal cannot evict.
-    if (refusesUnsignedIdentity(nodeId, channelIndex, xeddsaSigned)) {
+    if (!local && refusesUnsignedIdentity(nodeId, channelIndex, xeddsaSigned)) {
         notifyRefusedIdentity(nodeId, p);
         return false;
     }
