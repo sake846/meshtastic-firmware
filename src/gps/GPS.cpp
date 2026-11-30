@@ -41,8 +41,7 @@
 #include <hardware/watchdog.h>
 #endif
 
-// GPS::setup() blocks the main loop for well over the RP2040 hardware watchdog window (8 s, fed only from loop()):
-// the u-blox M10 config alone is ~15 s of ACK waits and delays. Keep the watchdog fed while we wait on the module.
+// Synchronous GNSS probes and legacy setup commands also run under the RP2040 watchdog.
 static inline void feedWatchdogWhileWaiting()
 {
 #ifdef ARCH_RP2040
@@ -538,60 +537,62 @@ GPS_RESPONSE GPS::getACKCas(uint8_t class_id, uint8_t msg_id, uint32_t waitMilli
     return GNSS_RESPONSE_NONE;
 }
 
+void GPS::UbxAck::reset(uint8_t messageClass, uint8_t messageId)
+{
+    const uint8_t packet[] = {0xB5, 0x62, 0x05, 0x01, 0x02, 0x00, messageClass, messageId, 0x00, 0x00};
+    memcpy(expected, packet, sizeof(expected));
+    matched = 0;
+    matchedError = 0;
+    for (size_t i = 2; i < 8; ++i) {
+        expected[8] += expected[i];
+        expected[9] += expected[8];
+    }
+}
+
+GPS_RESPONSE GPS::UbxAck::consume(uint8_t byte)
+{
+    static constexpr char frameErrors[] = "More than 100 frame errors";
+    if (byte == frameErrors[matchedError]) {
+        if (++matchedError == sizeof(frameErrors) - 1)
+            return GNSS_RESPONSE_FRAME_ERRORS;
+    } else {
+        matchedError = 0;
+    }
+
+    if (byte == expected[matched])
+        return ++matched == sizeof(expected) ? GNSS_RESPONSE_OK : GNSS_RESPONSE_NONE;
+    if (matched == 3 && byte == 0x00)
+        return GNSS_RESPONSE_NAK;
+    matched = byte == expected[0] ? 1 : 0;
+    return GNSS_RESPONSE_NONE;
+}
+
 GPS_RESPONSE GPS::getACK(uint8_t class_id, uint8_t msg_id, uint32_t waitMillis)
 {
-    uint8_t b;
-    uint8_t ack = 0;
-    const uint8_t ackP[2] = {class_id, msg_id};
-    uint8_t buf[10] = {0xB5, 0x62, 0x05, 0x01, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00};
+    UbxAck ack;
+    ack.reset(class_id, msg_id);
     uint32_t startTime = millis();
-    const char frame_errors[] = "More than 100 frame errors";
-    int sCounter = 0;
 #if GPS_DEBUG
     std::string debugmsg = "";
 #endif
-
-    for (int j = 2; j < 6; j++) {
-        buf[8] += buf[j];
-        buf[9] += buf[8];
-    }
-
-    for (int j = 0; j < 2; j++) {
-        buf[6 + j] = ackP[j];
-        buf[8] += buf[6 + j];
-        buf[9] += buf[8];
-    }
-
     while (Throttle::isWithinTimespanMs(startTime, waitMillis)) {
         feedWatchdogWhileWaiting();
-        if (ack > 9) {
-            LOG_DEBUG_GPS("Got ACK for class %02X msg %02X in %dms", class_id, msg_id, millis() - startTime);
-            return GNSS_RESPONSE_OK; // ACK received
-        }
         if (_serial_gps->available()) {
-            b = _serial_gps->read();
-            if (b == frame_errors[sCounter]) {
-                sCounter++;
-                if (sCounter == 26) {
-                    LOG_DEBUG_GPS("%s", debugmsg.c_str());
-                    return GNSS_RESPONSE_FRAME_ERRORS;
-                }
-            } else {
-                sCounter = 0;
-            }
+            const uint8_t byte = _serial_gps->read();
 #if GPS_DEBUG
-            debugmsg += vformat("%02X", b);
+            debugmsg += vformat("%02X", byte);
 #endif
-            if (b == buf[ack]) {
-                ack++;
+            const auto response = ack.consume(byte);
+            if (response == GNSS_RESPONSE_NONE)
+                continue;
+            if (response == GNSS_RESPONSE_OK) {
+                LOG_DEBUG_GPS("Got ACK for class %02X msg %02X in %dms", class_id, msg_id, millis() - startTime);
             } else {
-                if (ack == 3 && b == 0x00) { // UBX-ACK-NAK message
-                    LOG_DEBUG_GPS("%s", debugmsg.c_str());
+                LOG_DEBUG_GPS("%s", debugmsg.c_str());
+                if (response == GNSS_RESPONSE_NAK)
                     LOG_WARN("Got NAK for class %02X msg %02X", class_id, msg_id);
-                    return GNSS_RESPONSE_NAK; // NAK received
-                }
-                ack = 0; // Reset the acknowledgement counter
             }
+            return response;
         }
     }
     LOG_DEBUG_GPS("%s", debugmsg.c_str());
@@ -893,6 +894,106 @@ bool GPS::verifyCachedProbePresence()
     return true;
 }
 
+bool GPS::continueM10Setup()
+{
+    struct Command {
+        const uint8_t *data;
+        const char *description;
+        uint16_t timeoutMs;
+        uint8_t size;
+        uint8_t id;
+        bool clearBefore;
+    };
+    constexpr auto command = [](const auto &data, const char *description, uint16_t timeoutMs = 300, bool clearBefore = false,
+                                uint8_t id = 0x8A) {
+        return Command{data, description, timeoutMs, sizeof(data), id, clearBefore};
+    };
+    static constexpr Command commands[] = {
+        command(_message_VALSET_DISABLE_NMEA_RAM, "disable NMEA messages in M10 RAM", 300, true),
+        command(_message_VALSET_DISABLE_NMEA_BBR, "disable NMEA messages in M10 BBR", 300, true),
+        command(_message_VALSET_DISABLE_TXT_INFO_RAM, "disable Info messages for M10 GPS RAM", 300, true),
+        command(_message_VALSET_DISABLE_TXT_INFO_BBR, "disable Info messages for M10 GPS BBR", 300, true),
+        command(_message_VALSET_PM_RAM, "enable powersave for M10 GPS RAM"),
+        command(_message_VALSET_PM_BBR, "enable powersave for M10 GPS BBR"),
+        command(_message_VALSET_ITFM_RAM, "enable jam detection M10 GPS RAM"),
+        command(_message_VALSET_ITFM_BBR, "enable jam detection M10 GPS BBR"),
+        command(_message_VALSET_DISABLE_SBAS_RAM, "disable SBAS M10 GPS RAM"),
+        command(_message_VALSET_DISABLE_SBAS_BBR, "disable SBAS M10 GPS BBR"),
+        command(_message_VALSET_ENABLE_NMEA_BBR, "enable messages for M10 GPS BBR"),
+        command(_message_VALSET_ENABLE_NMEA_RAM, "enable messages for M10 GPS RAM", 500),
+#if defined(HAS_QZSS_DCR)
+        command(_message_VALSET_QZSS_DCR_ENABLE, "apply QZSS L1S/SFRBX/NAV-SAT receiver config", 500, true),
+#endif
+        command(_message_SAVE_10, "save GNSS module config", 2000, false, 0x09),
+    };
+    constexpr uint32_t ACK_POLL_MS = 20;
+    constexpr uint32_t SETTLE_MS = 750;
+    constexpr uint8_t CFG_CLASS = 0x06;
+
+    const auto &step = commands[m10CommandIndex];
+    const uint32_t now = Time::getMillis();
+#if defined(HAS_QZSS_DCR)
+    const bool settingQzss = step.data == _message_VALSET_QZSS_DCR_ENABLE;
+#endif
+    if (m10SetupPhase == M10SetupPhase::Settling) {
+        if (!Throttle::deadlinePassedAt(now, m10Deadline)) {
+            currentDelay = m10Deadline - now;
+            return false;
+        }
+        if (step.clearBefore)
+            clearBuffer();
+        const uint8_t *data = step.data;
+#if defined(HAS_QZSS_DCR)
+        if (settingQzss) {
+            qzssDcrConfigPending.store(false);
+            m10QzssReceptionEnabled = QzssDcr::isEnabled();
+            if (!m10QzssReceptionEnabled)
+                data = _message_VALSET_QZSS_DCR_DISABLE;
+        }
+#endif
+        const uint8_t length = makeUBXPacket(CFG_CLASS, step.id, step.size, data);
+        m10Ack.reset(CFG_CLASS, step.id);
+        _serial_gps->write(UBXscratch, length);
+        m10Deadline = Time::getMillis() + step.timeoutMs;
+        m10SetupPhase = M10SetupPhase::Ack;
+        currentDelay = ACK_POLL_MS;
+        return false;
+    }
+
+    GPS_RESPONSE response = GNSS_RESPONSE_NONE;
+    for (int pending = std::min(_serial_gps->available(), 256); pending > 0 && response == GNSS_RESPONSE_NONE; --pending) {
+        const int byte = _serial_gps->read();
+        if (byte < 0)
+            break;
+        response = m10Ack.consume(static_cast<uint8_t>(byte));
+    }
+    if (response == GNSS_RESPONSE_NONE && !Throttle::deadlinePassedAt(now, m10Deadline)) {
+        currentDelay = std::min(ACK_POLL_MS, m10Deadline - now);
+        return false;
+    }
+
+    if (response != GNSS_RESPONSE_OK) {
+        LOG_WARN(failMessage, step.description);
+    } else if (step.id == 0x09) {
+        LOG_INFO("GNSS module config saved");
+    }
+#if defined(HAS_QZSS_DCR)
+    else if (settingQzss) {
+        LOG_INFO("QZSS L1S/SFRBX/NAV-SAT config ACK: %s", m10QzssReceptionEnabled ? "enabled" : "disabled");
+    }
+#endif
+
+    if (++m10CommandIndex == array_count(commands)) {
+        m10SetupPhase = M10SetupPhase::Idle;
+        m10CommandIndex = 0;
+        return true;
+    }
+    m10Deadline = Time::getMillis() + SETTLE_MS;
+    m10SetupPhase = M10SetupPhase::Settling;
+    currentDelay = SETTLE_MS;
+    return false;
+}
+
 /**
  * @brief  Setup the GPS based on the model detected.
  *  We detect the GPS by cycling through a set of baud rates, first common then rare.
@@ -902,6 +1003,16 @@ bool GPS::verifyCachedProbePresence()
  */
 bool GPS::setup()
 {
+    if (!observingDeepSleep) {
+        notifyDeepSleepObserver.observe(&notifyDeepSleep);
+        observingDeepSleep = true;
+    }
+    if (m10SetupPhase != M10SetupPhase::Idle) {
+        if (!continueM10Setup())
+            return false;
+        didSerialInit = true;
+    }
+
     if (!didSerialInit) {
         int msglen = 0;
         if (tx_gpio && gnssModel == GNSS_MODEL_UNKNOWN) {
@@ -1196,68 +1307,11 @@ bool GPS::setup()
                 LOG_INFO("GNSS module config saved");
             }
         } else if (gnssModel == GNSS_MODEL_UBLOX10) {
-            delay(1000);
-            clearBuffer();
-            SEND_UBX_PACKET(0x06, 0x8A, _message_VALSET_DISABLE_NMEA_RAM, "disable NMEA messages in M10 RAM", 300);
-            delay(750);
-            clearBuffer();
-            SEND_UBX_PACKET(0x06, 0x8A, _message_VALSET_DISABLE_NMEA_BBR, "disable NMEA messages in M10 BBR", 300);
-            delay(750);
-            clearBuffer();
-            SEND_UBX_PACKET(0x06, 0x8A, _message_VALSET_DISABLE_TXT_INFO_RAM, "disable Info messages for M10 GPS RAM", 300);
-            delay(750);
-            // Next disable Info txt messages in BBR layer
-            clearBuffer();
-            SEND_UBX_PACKET(0x06, 0x8A, _message_VALSET_DISABLE_TXT_INFO_BBR, "disable Info messages for M10 GPS BBR", 300);
-            delay(750);
-            // Do M10 configuration for Power Management.
-            SEND_UBX_PACKET(0x06, 0x8A, _message_VALSET_PM_RAM, "enable powersave for M10 GPS RAM", 300);
-            delay(750);
-            SEND_UBX_PACKET(0x06, 0x8A, _message_VALSET_PM_BBR, "enable powersave for M10 GPS BBR", 300);
-            delay(750);
-            SEND_UBX_PACKET(0x06, 0x8A, _message_VALSET_ITFM_RAM, "enable jam detection M10 GPS RAM", 300);
-            delay(750);
-            SEND_UBX_PACKET(0x06, 0x8A, _message_VALSET_ITFM_BBR, "enable jam detection M10 GPS BBR", 300);
-            delay(750);
-            // Here is where the init commands should go to do further M10 initialization.
-            SEND_UBX_PACKET(0x06, 0x8A, _message_VALSET_DISABLE_SBAS_RAM, "disable SBAS M10 GPS RAM", 300);
-            delay(750); // will cause a receiver restart so wait a bit
-            SEND_UBX_PACKET(0x06, 0x8A, _message_VALSET_DISABLE_SBAS_BBR, "disable SBAS M10 GPS BBR", 300);
-            delay(750); // will cause a receiver restart so wait a bit
-
-            // Done with initialization, Now enable wanted NMEA messages in BBR layer so they will survive a periodic
-            // sleep.
-            SEND_UBX_PACKET(0x06, 0x8A, _message_VALSET_ENABLE_NMEA_BBR, "enable messages for M10 GPS BBR", 300);
-            delay(750);
-            // Next enable wanted NMEA messages in RAM layer
-            SEND_UBX_PACKET(0x06, 0x8A, _message_VALSET_ENABLE_NMEA_RAM, "enable messages for M10 GPS RAM", 500);
-            delay(750);
-#if defined(HAS_QZSS_DCR)
-            clearBuffer();
-            const bool qzssReceptionEnabled = QzssDcr::isEnabled();
-            const uint8_t *qzssSetting = qzssReceptionEnabled ? _message_VALSET_QZSS_DCR_ENABLE :
-                                                               _message_VALSET_QZSS_DCR_DISABLE;
-            msglen = makeUBXPacket(0x06, 0x8A, sizeof(_message_VALSET_QZSS_DCR_ENABLE), qzssSetting);
-            _serial_gps->write(UBXscratch, msglen);
-            if (getACK(0x06, 0x8A, 500) == GNSS_RESPONSE_OK) {
-                LOG_INFO("QZSS L1S/SFRBX/NAV-SAT config ACK: %s", qzssReceptionEnabled ? "enabled" : "disabled");
-            } else {
-                LOG_WARN("Failed to apply QZSS L1S/SFRBX/NAV-SAT receiver config");
-            }
-            qzssDcrConfigPending.store(false);
-            delay(750);
-#endif
-
-            // As the M10 has no flash, the best we can do to preserve the config is to set it in RAM and BBR.
-            // BBR will survive a restart, and power off for a while, but modules with small backup
-            // batteries or super caps will not retain the config for a long power off time.
-            msglen = makeUBXPacket(0x06, 0x09, sizeof(_message_SAVE_10), _message_SAVE_10);
-            _serial_gps->write(UBXscratch, msglen);
-            if (getACK(0x06, 0x09, 2000) != GNSS_RESPONSE_OK) {
-                LOG_WARN("Can't save GNSS module config");
-            } else {
-                LOG_INFO("GNSS module config saved");
-            }
+            constexpr uint32_t STARTUP_SETTLE_MS = 1000;
+            m10Deadline = Time::getMillis() + STARTUP_SETTLE_MS;
+            m10SetupPhase = M10SetupPhase::Settling;
+            currentDelay = STARTUP_SETTLE_MS;
+            return false;
         } else if (IS_ONE_OF(gnssModel, GNSS_MODEL_CM121, GNSS_MODEL_LC760CA)) {
             // only ask for RMC and GGA
             // enable GGA
@@ -1269,8 +1323,6 @@ bool GPS::setup()
         }
         didSerialInit = true;
     }
-
-    notifyDeepSleepObserver.observe(&notifyDeepSleep);
 
     return true;
 }
@@ -1719,7 +1771,7 @@ int32_t GPS::runOnce()
             return disable();
         }
         if (!setup())
-            return currentDelay; // Setup failed, re-run in two seconds
+            return currentDelay;
 
         if (gnssModel == GNSS_MODEL_UNKNOWN) {
             LOG_WARN("GPS not detected; not present this boot");
@@ -2617,6 +2669,8 @@ void GPS::enable()
 
 int32_t GPS::disable()
 {
+    m10SetupPhase = M10SetupPhase::Idle;
+    m10CommandIndex = 0;
 #if defined(ARCH_ESP32) && defined(HAS_QZSS_DCR)
     setQzssUartWake(false);
 #endif

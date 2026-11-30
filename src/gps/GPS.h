@@ -241,10 +241,27 @@ class GPS : private concurrency::OSThread
     bool hasGPS = false; // Do we have a GPS we are talking to
 
     bool GPSInitFinished = false; // Init thread finished?
-    bool GPSInitStarted = false;  // Init thread finished?
+    bool observingDeepSleep = false;
+
+    struct UbxAck {
+        void reset(uint8_t messageClass, uint8_t messageId);
+        GPS_RESPONSE consume(uint8_t byte);
+
+        uint8_t expected[10] = {};
+        uint8_t matched = 0;
+        uint8_t matchedError = 0;
+    };
+
+    enum class M10SetupPhase : uint8_t { Idle, Settling, Ack };
+    M10SetupPhase m10SetupPhase = M10SetupPhase::Idle;
+    uint32_t m10Deadline = 0;
+    uint8_t m10CommandIndex = 0;
+    UbxAck m10Ack;
+    bool continueM10Setup();
 
 #if defined(HAS_QZSS_DCR)
     std::atomic<bool> qzssDcrConfigPending{false};
+    bool m10QzssReceptionEnabled = false;
 #if defined(ARCH_ESP32)
     bool qzssUartWakeInstalled = false;
     long tillRun(unsigned long time) override;

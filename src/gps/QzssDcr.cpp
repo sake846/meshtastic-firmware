@@ -293,6 +293,10 @@ bool registerMichibikiNode(uint8_t svId)
     const meshtastic_NodeInfoLite *existing = nodeDB->getMeshNode(nodeNum);
     if (existing && !isMichibikiNode(existing))
         return false;
+    if (existing && existing->channel == channelIndex && existing->hw_model == meshtastic_HardwareModel_UNSET &&
+        existing->role == meshtastic_Config_DeviceConfig_Role_CLIENT && !nodeInfoLiteIsLicensed(existing) &&
+        !nodeInfoLiteIsUnmessagable(existing))
+        return true;
 
     meshtastic_User qzss = meshtastic_User_init_zero;
     std::snprintf(qzss.short_name, sizeof(qzss.short_name), "QZSS");
@@ -301,13 +305,6 @@ bool registerMichibikiNode(uint8_t svId)
     qzss.role = meshtastic_Config_DeviceConfig_Role_CLIENT;
     qzss.has_is_unmessagable = true;
     qzss.is_unmessagable = false;
-    if (existing && existing->channel == channelIndex && existing->hw_model == qzss.hw_model &&
-        existing->role == qzss.role && !nodeInfoLiteIsLicensed(existing) &&
-        nodeInfoLiteHasIsUnmessagable(existing) && !nodeInfoLiteIsUnmessagable(existing) &&
-        std::strcmp(existing->long_name, qzss.long_name) == 0 &&
-        std::strcmp(existing->short_name, qzss.short_name) == 0)
-        return true;
-
     nodeDB->updateLocalUser(nodeNum, qzss, channelIndex);
     return isMichibikiNode(nodeDB->getMeshNode(nodeNum));
 }
@@ -3102,20 +3099,18 @@ void processUbxMessage()
             return;
         uint16_t satellites[MAX_MICHIBIKI_SV_ID] = {};
         uint8_t diagnosticCno[MAX_MICHIBIKI_SV_ID] = {};
+        uint8_t receivedSatellite = 0;
         for (uint8_t i = 0; i < numSvs; ++i) {
             const uint8_t *entry = parser.payload + 8 + static_cast<uint16_t>(i) * 12;
             if (entry[0] != 5 || entry[1] == 0 || entry[1] > MAX_MICHIBIKI_SV_ID)
                 continue;
 
             const uint8_t svId = entry[1];
-            if (entry[2] > 0) {
-                diagnosticCno[svId - 1] = entry[2];
-                lastQzssCno[svId - 1].store(entry[2]);
-                if (registerMichibikiNode(svId))
-                    recordMichibikiReception();
-            }
             if (entry[2] == 0)
                 continue;
+            diagnosticCno[svId - 1] = entry[2];
+            lastQzssCno[svId - 1].store(entry[2]);
+            receivedSatellite = svId;
 
             const uint32_t flags = static_cast<uint32_t>(entry[8]) | (static_cast<uint32_t>(entry[9]) << 8) |
                                    (static_cast<uint32_t>(entry[10]) << 16) | (static_cast<uint32_t>(entry[11]) << 24);
@@ -3125,6 +3120,8 @@ void processUbxMessage()
 
             satellites[svId - 1] = static_cast<uint16_t>(svId) | (static_cast<uint16_t>(entry[2]) << 8);
         }
+        if (receivedSatellite && registerMichibikiNode(receivedSatellite))
+            recordMichibikiReception();
 
         for (uint8_t i = 0; i < MAX_MICHIBIKI_SV_ID; ++i) {
             qzssSatelliteData[i].store(satellites[i]);
