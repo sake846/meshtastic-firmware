@@ -384,15 +384,17 @@ size_t truncateToWidth(OLEDDisplay *display, const char *line, char *out, size_t
 }
 
 void drawStringWithEmotes(OLEDDisplay *display, int x, int y, const char *line, int fontHeight, const Emote *emoteSet,
-                          int emoteCount, int emoteSpacing, bool fauxBold)
+                          int emoteCount, int emoteSpacing, bool fauxBold, int cachedTallestHeight)
 {
     if (!line)
         return;
 
     const size_t lineLen = strlen(line);
     // Center text vertically when any emote is taller than the font.
-    const int maxIconHeight =
-        analyzeLineInternal(nullptr, line, lineLen, fontHeight, emoteSet, emoteCount, emoteSpacing).tallestHeight;
+    const int maxIconHeight = cachedTallestHeight >= 0
+                                  ? cachedTallestHeight
+                                  : analyzeLineInternal(nullptr, line, lineLen, fontHeight, emoteSet, emoteCount, emoteSpacing)
+                                        .tallestHeight;
     const int lineHeight = std::max(fontHeight, maxIconHeight);
     const int fontY = y + (lineHeight - fontHeight) / 2;
 
