@@ -628,9 +628,10 @@ void drawTextMessageFrame(OLEDDisplay *display, OLEDDisplayUiState *state, int16
     // Bubbles carry their own padding, so the rounded-screen inset has to come from here
     const int contentLeft = x + (showBubbles ? BASEUI_BODY_LR_MARGIN : 0);
 
-    // Derived widths
-    const int leftTextWidth = SCREEN_WIDTH - LEFT_MARGIN - RIGHT_MARGIN - (showBubbles ? (BUBBLE_PAD_X * 2) : 0);
-    const int rightTextWidth = SCREEN_WIDTH - LEFT_MARGIN - RIGHT_MARGIN - SCROLLBAR_WIDTH;
+    // Right edge for own (right-aligned) lines; other nodes' lines start at contentLeft + textIndent.
+    const int textRight = SCREEN_WIDTH - SCROLLBAR_WIDTH - RIGHT_MARGIN - (showBubbles ? textIndent : 0);
+    // Same span for both sides. Excludes the frame offset x so wrapping is stable during slide transitions.
+    const int textWidth = textRight - (contentLeft - x) - textIndent;
 
     // Title string depending on mode
     char titleStr[48];
@@ -782,9 +783,8 @@ void drawTextMessageFrame(OLEDDisplay *display, OLEDDisplayUiState *state, int16
         }
 
         // Shrink Sender name if needed; compact panels put it on its own line, so no sharing with timeBuf/chanType.
-        int availWidth = compactPanel ? (mine ? rightTextWidth : leftTextWidth)
-                                      : (mine ? rightTextWidth : leftTextWidth) - display->getStringWidth(timeBuf) -
-                                            display->getStringWidth(chanType);
+        int availWidth =
+            compactPanel ? textWidth : textWidth - display->getStringWidth(timeBuf) - display->getStringWidth(chanType);
         // Compact panels hard-cut (no "...") so drop its width reservation too.
         availWidth -= headerSuffixWidth;
         if (availWidth < 0)
@@ -1105,7 +1105,7 @@ void drawTextMessageFrame(OLEDDisplay *display, OLEDDisplayUiState *state, int16
                 int headerX;
                 if (isMine[i]) {
                     // push header left to avoid overlap with scrollbar
-                    headerX = (SCREEN_WIDTH - SCROLLBAR_WIDTH - RIGHT_MARGIN) - w - (showBubbles ? textIndent : 0);
+                    headerX = textRight - w;
                     if (headerX < LEFT_MARGIN)
                         headerX = LEFT_MARGIN;
                 } else {
@@ -1153,7 +1153,7 @@ void drawTextMessageFrame(OLEDDisplay *display, OLEDDisplayUiState *state, int16
                 if (isMine[i]) {
                     // Calculate actual rendered width including emotes
                     int renderedWidth = renderedLineMetrics[i].width;
-                    int rightX = (SCREEN_WIDTH - SCROLLBAR_WIDTH - RIGHT_MARGIN) - renderedWidth - (showBubbles ? textIndent : 0);
+                    int rightX = textRight - renderedWidth;
                     if (rightX < LEFT_MARGIN)
                         rightX = LEFT_MARGIN;
 
@@ -1181,95 +1181,111 @@ std::vector<std::string> generateLines(OLEDDisplay *display, const char *headerS
                                        size_t maxLines)
 {
     std::vector<std::string> lines;
-
-    // Only push headerStr if it's not empty (prevents extra blank line after headers)
-    if (headerStr && headerStr[0] != '\0') {
-        lines.push_back(std::string(headerStr));
-    }
+    if (headerStr && headerStr[0] != '\0')
+        lines.emplace_back(headerStr);
     if (maxLines && lines.size() >= maxLines)
         return lines;
 
-    std::string line, word, test;
+    auto pushLine = [&lines](std::string &value) {
+        while (!value.empty() && value.back() == ' ')
+            value.pop_back();
+        if (!value.empty())
+            lines.push_back(value);
+        value.clear();
+    };
+
+    const size_t len = strlen(messageBuf);
+    std::string line, word, measured;
     int lineWidth = 0;
     int wordWidth = 0;
     bool lineIsAscii = true;
     bool wordIsAscii = true;
     const int spaceWidth = graphics::UIRenderer::measureStringWithEmotes(display, " ");
 
-    for (int i = 0; messageBuf[i]; ++i) {
-        char ch = messageBuf[i];
-        if ((unsigned char)messageBuf[i] == 0xE2 && (unsigned char)messageBuf[i + 1] == 0x80 &&
-            (unsigned char)messageBuf[i + 2] == 0x99) {
-            ch = '\''; // plain apostrophe
-            i += 2;    // skip over the extra UTF-8 bytes
-        }
-        if (ch == '\n') {
-            if (!word.empty())
-                line += word;
-            if (!line.empty())
-                lines.push_back(line);
-            if (maxLines && lines.size() >= maxLines)
-                return lines;
-            line.clear();
-            word.clear();
-            lineWidth = 0;
-            wordWidth = 0;
-            lineIsAscii = true;
-            wordIsAscii = true;
-        } else if (ch == ' ') {
-            line += word;
-            line += ' ';
-            lineIsAscii = lineIsAscii && wordIsAscii;
-            if (lineIsAscii) {
-                lineWidth += wordWidth + spaceWidth;
-            } else {
-                lineWidth = graphics::UIRenderer::measureStringWithEmotes(display, line.c_str());
-            }
-            word.clear();
-            wordWidth = 0;
-            wordIsAscii = true;
-        } else {
+    size_t pos = 0;
+    while (pos < len) {
+        size_t unitLen = 0;
+        char ch = messageBuf[pos];
+        bool asciiUnit = false;
+        if ((uint8_t)messageBuf[pos] == 0xE2 && (uint8_t)messageBuf[pos + 1] == 0x80 &&
+            (uint8_t)messageBuf[pos + 2] == 0x99) {
+            ch = '\'';
             word += ch;
-            const uint8_t byte = static_cast<uint8_t>(ch);
-            const bool printableAscii = byte >= 0x20 && byte <= 0x7E;
-            if (!printableAscii) {
-                wordIsAscii = false;
-            } else if (wordIsAscii) {
-                const char charText[] = {ch, '\0'};
-                wordWidth += graphics::UIRenderer::measureStringWithEmotes(display, charText);
-            }
-
-            uint16_t strWidth;
-            if (lineIsAscii && wordIsAscii) {
-                strWidth = static_cast<uint16_t>(lineWidth + wordWidth);
-            } else {
-                test.assign(line);
-                test.append(word);
-                strWidth = graphics::UIRenderer::measureStringWithEmotes(display, test.c_str());
-            }
-
-            if (strWidth > textWidth) {
-                if (!line.empty())
-                    lines.push_back(line);
+            pos += 3;
+            unitLen = 1;
+            asciiUnit = true;
+        } else {
+            if (ch == '\n') {
+                line += word;
+                pushLine(line);
+                word.clear();
+                lineWidth = wordWidth = 0;
+                lineIsAscii = wordIsAscii = true;
                 if (maxLines && lines.size() >= maxLines)
                     return lines;
-                line = word;
-                lineIsAscii = wordIsAscii;
-                lineWidth = lineIsAscii ? wordWidth : graphics::UIRenderer::measureStringWithEmotes(display, line.c_str());
+                ++pos;
+                continue;
+            }
+            if (ch == ' ') {
+                line += word;
+                line += ' ';
+                lineIsAscii = lineIsAscii && wordIsAscii;
+                lineWidth = lineIsAscii ? lineWidth + wordWidth + spaceWidth
+                                         : graphics::UIRenderer::measureStringWithEmotes(display, line.c_str());
                 word.clear();
                 wordWidth = 0;
                 wordIsAscii = true;
+                ++pos;
+                continue;
             }
+            const bool emote = graphics::EmoteRenderer::findEmoteAt(messageBuf, len, pos, unitLen);
+            if (!emote)
+                unitLen = std::max<size_t>(1, std::min(graphics::EmoteRenderer::utf8CharLen((uint8_t)ch), len - pos));
+            word.append(messageBuf + pos, unitLen);
+            pos += unitLen;
+            asciiUnit = !emote && unitLen == 1 && (uint8_t)ch >= 0x20 && (uint8_t)ch <= 0x7E;
+        }
+
+        if (asciiUnit && wordIsAscii) {
+            const char charText[] = {ch, '\0'};
+            wordWidth += graphics::UIRenderer::measureStringWithEmotes(display, charText);
+        } else {
+            wordIsAscii = false;
+        }
+
+        int combinedWidth;
+        if (lineIsAscii && wordIsAscii) {
+            combinedWidth = lineWidth + wordWidth;
+        } else {
+            measured.assign(line);
+            measured.append(word);
+            combinedWidth = graphics::UIRenderer::measureStringWithEmotes(display, measured.c_str());
+        }
+        if (combinedWidth <= textWidth)
+            continue;
+
+        if (!line.empty()) {
+            pushLine(line);
+            lineWidth = 0;
+            lineIsAscii = true;
+            if (maxLines && lines.size() >= maxLines)
+                return lines;
+        }
+        if (word.size() > unitLen && graphics::UIRenderer::measureStringWithEmotes(display, word.c_str()) > textWidth) {
+            const size_t split = word.size() - unitLen;
+            lines.push_back(word.substr(0, split));
+            if (maxLines && lines.size() >= maxLines)
+                return lines;
+            word.erase(0, split);
+            wordWidth = wordIsAscii ? graphics::UIRenderer::measureStringWithEmotes(display, word.c_str()) : 0;
         }
     }
 
-    if (!word.empty())
-        line += word;
-    if (!line.empty())
-        lines.push_back(line);
-
+    line += word;
+    pushLine(line);
     return lines;
 }
+
 std::vector<int> calculateLineHeights(const std::vector<std::string> &lines, const Emote *emotes,
                                       const std::vector<bool> &isHeaderVec)
 {
