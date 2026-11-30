@@ -1189,7 +1189,13 @@ std::vector<std::string> generateLines(OLEDDisplay *display, const char *headerS
     if (maxLines && lines.size() >= maxLines)
         return lines;
 
-    std::string line, word;
+    std::string line, word, test;
+    int lineWidth = 0;
+    int wordWidth = 0;
+    bool lineIsAscii = true;
+    bool wordIsAscii = true;
+    const int spaceWidth = graphics::UIRenderer::measureStringWithEmotes(display, " ");
+
     for (int i = 0; messageBuf[i]; ++i) {
         char ch = messageBuf[i];
         if ((unsigned char)messageBuf[i] == 0xE2 && (unsigned char)messageBuf[i + 1] == 0x80 &&
@@ -1206,20 +1212,53 @@ std::vector<std::string> generateLines(OLEDDisplay *display, const char *headerS
                 return lines;
             line.clear();
             word.clear();
+            lineWidth = 0;
+            wordWidth = 0;
+            lineIsAscii = true;
+            wordIsAscii = true;
         } else if (ch == ' ') {
-            line += word + ' ';
+            line += word;
+            line += ' ';
+            lineIsAscii = lineIsAscii && wordIsAscii;
+            if (lineIsAscii) {
+                lineWidth += wordWidth + spaceWidth;
+            } else {
+                lineWidth = graphics::UIRenderer::measureStringWithEmotes(display, line.c_str());
+            }
             word.clear();
+            wordWidth = 0;
+            wordIsAscii = true;
         } else {
             word += ch;
-            std::string test = line + word;
-            uint16_t strWidth = graphics::UIRenderer::measureStringWithEmotes(display, test.c_str());
+            const uint8_t byte = static_cast<uint8_t>(ch);
+            const bool printableAscii = byte >= 0x20 && byte <= 0x7E;
+            if (!printableAscii) {
+                wordIsAscii = false;
+            } else if (wordIsAscii) {
+                const char charText[] = {ch, '\0'};
+                wordWidth += graphics::UIRenderer::measureStringWithEmotes(display, charText);
+            }
+
+            uint16_t strWidth;
+            if (lineIsAscii && wordIsAscii) {
+                strWidth = static_cast<uint16_t>(lineWidth + wordWidth);
+            } else {
+                test.assign(line);
+                test.append(word);
+                strWidth = graphics::UIRenderer::measureStringWithEmotes(display, test.c_str());
+            }
+
             if (strWidth > textWidth) {
                 if (!line.empty())
                     lines.push_back(line);
                 if (maxLines && lines.size() >= maxLines)
                     return lines;
                 line = word;
+                lineIsAscii = wordIsAscii;
+                lineWidth = lineIsAscii ? wordWidth : graphics::UIRenderer::measureStringWithEmotes(display, line.c_str());
                 word.clear();
+                wordWidth = 0;
+                wordIsAscii = true;
             }
         }
     }
