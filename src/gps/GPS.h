@@ -245,6 +245,11 @@ class GPS : private concurrency::OSThread
 
 #if defined(HAS_QZSS_DCR)
     std::atomic<bool> qzssDcrConfigPending{false};
+#if defined(ARCH_ESP32)
+    bool qzssUartWakeInstalled = false;
+    long tillRun(unsigned long time) override;
+    void setQzssUartWake(bool wake);
+#endif
 #endif
 
     GPSPowerState powerState = GPS_OFF; // GPS_ACTIVE if we want a location right now
@@ -273,8 +278,6 @@ class GPS : private concurrency::OSThread
 
     // scratch space for creating ublox packets
     uint8_t UBXscratch[250] = {0};
-
-    int rebootsSeen = 0;
 
     int getACK(uint8_t *buffer, uint16_t size, uint8_t requestedClass, uint8_t requestedID, uint32_t waitMillis);
     GPS_RESPONSE getACK(uint8_t c, uint8_t i, uint32_t waitMillis);

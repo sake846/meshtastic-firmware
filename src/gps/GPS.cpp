@@ -1277,6 +1277,9 @@ bool GPS::setup()
 
 GPS::~GPS()
 {
+#if defined(ARCH_ESP32) && defined(HAS_QZSS_DCR)
+    setQzssUartWake(false);
+#endif
     // we really should unregister our sleep observer
     notifyDeepSleepObserver.unobserve(&notifyDeepSleep);
 }
@@ -1663,6 +1666,36 @@ bool shouldArmFixHold(bool hasValidLocation, uint8_t prevFixQual, uint32_t fixHo
     return !hasValidLocation || prevFixQual == 0 || !fixHoldInForce(fixHoldEnds, threadIntervalMs);
 }
 
+#if defined(ARCH_ESP32) && defined(HAS_QZSS_DCR)
+namespace
+{
+std::atomic<bool> qzssUartWakeEnabled{false};
+std::atomic<bool> qzssUartRxPending{false};
+} // namespace
+
+void GPS::setQzssUartWake(bool wake)
+{
+    qzssUartWakeEnabled.store(wake);
+    if (wake && !qzssUartWakeInstalled) {
+        // Batch continuous input at the FIFO threshold while retaining idle-timeout
+        // wakeups.
+        _serial_gps->setRxFIFOFull(120);
+        _serial_gps->onReceive([] {
+            if (qzssUartWakeEnabled.load() && !qzssUartRxPending.exchange(true))
+                concurrency::mainDelay.interrupt();
+        });
+        qzssUartWakeInstalled = true;
+    }
+}
+
+long GPS::tillRun(unsigned long time)
+{
+    if (enabled && qzssUartWakeEnabled.load() && qzssUartRxPending.load())
+        return 0;
+    return OSThread::tillRun(time);
+}
+#endif
+
 int32_t GPS::runOnce()
 {
 #if defined(SENSECAP_INDICATOR)
@@ -1705,9 +1738,11 @@ int32_t GPS::runOnce()
 #if defined(HAS_QZSS_DCR)
     if (qzssDcrConfigPending.load() && gnssModel == GNSS_MODEL_UBLOX10 && didSerialInit && _serial_gps &&
         (powerState == GPS_ACTIVE || powerState == GPS_IDLE)) {
+#if defined(ARCH_ESP32)
+        setQzssUartWake(false);
+#endif
         const bool qzssReceptionEnabled = QzssDcr::isEnabled();
-        const uint8_t *setting = qzssReceptionEnabled ? _message_VALSET_QZSS_DCR_ENABLE :
-                                                        _message_VALSET_QZSS_DCR_DISABLE;
+        const uint8_t *setting = qzssReceptionEnabled ? _message_VALSET_QZSS_DCR_ENABLE : _message_VALSET_QZSS_DCR_DISABLE;
         const uint8_t packetLength = makeUBXPacket(0x06, 0x8A, sizeof(_message_VALSET_QZSS_DCR_ENABLE), setting);
         _serial_gps->write(UBXscratch, packetLength);
         if (getACK(0x06, 0x8A, 500) != GNSS_RESPONSE_OK) {
@@ -2500,7 +2535,6 @@ bool GPS::hasLock()
 
 bool GPS::whileActive()
 {
-    unsigned int charsInBuf = 0;
     bool isValid = false;
 #if GPS_DEBUG
     std::string debugmsg = "";
@@ -2509,6 +2543,10 @@ bool GPS::whileActive()
     const bool keepQzssDcrActive =
         gnssModel == GNSS_MODEL_UBLOX10 && QzssDcr::isEnabled() &&
         config.position.gps_mode == meshtastic_Config_PositionConfig_GpsMode_ENABLED;
+#if defined(ARCH_ESP32)
+    qzssUartRxPending.store(false);
+    setQzssUartWake(keepQzssDcrActive);
+#endif
 #else
     constexpr bool keepQzssDcrActive = false;
 #endif
@@ -2548,7 +2586,6 @@ bool GPS::whileActive()
             if (c < 0)
                 return isValid;
 #endif
-            UBXscratch[charsInBuf] = c;
 #if GPS_DEBUG
             debugmsg += vformat("%c", (c >= 32 && c <= 126) ? c : '.');
 #endif
@@ -2557,14 +2594,6 @@ bool GPS::whileActive()
             if (!ubxByte && powerState == GPS_ACTIVE)
 #endif
                 isValid |= reader.encode(c);
-            if (charsInBuf > sizeof(UBXscratch) - 10 || c == '\r') {
-                if (strnstr((char *)UBXscratch, "$GPTXT,01,01,02,u-blox ag - www.u-blox.com*50", charsInBuf)) {
-                    rebootsSeen++;
-                }
-                charsInBuf = 0;
-            } else {
-                charsInBuf++;
-            }
         }
     }
 #if GPS_DEBUG
@@ -2588,6 +2617,9 @@ void GPS::enable()
 
 int32_t GPS::disable()
 {
+#if defined(ARCH_ESP32) && defined(HAS_QZSS_DCR)
+    setQzssUartWake(false);
+#endif
 #if defined(HAS_QZSS_DCR)
     QzssDcr::reset();
 #endif

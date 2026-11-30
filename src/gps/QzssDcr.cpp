@@ -33,6 +33,7 @@
 #include <cstring>
 #include <deque>
 #include <iterator>
+#include <new>
 #include <string>
 #include <string_view>
 #include <time.h>
@@ -57,6 +58,7 @@ constexpr uint8_t MAX_MICHIBIKI_SV_ID = MAX_QZSS_SATELLITES;
 constexpr uint8_t QZSS_L1CA_SIG_ID = 0;
 constexpr uint8_t QZSS_L1S_SIG_ID = 1;
 constexpr size_t RECENT_MESSAGE_CAPACITY = 256;
+constexpr uint8_t MAX_DECODED_QZSS_MESSAGES = 16;
 constexpr uint32_t FORWARD_WAIT_MS = 6000;
 constexpr uint32_t MULTIPART_TIMEOUT_MS = 6000;
 constexpr uint32_t TX_QUEUE_TIMEOUT_MS = 6000;
@@ -74,6 +76,19 @@ struct RecentMtFrame {
     bool hasSatelliteId : 1;
 };
 
+struct DecodedQzssMessages {
+    char text[MAX_DECODED_QZSS_MESSAGES][meshtastic_Constants_DATA_PAYLOAD_LEN];
+    uint16_t length[MAX_DECODED_QZSS_MESSAGES];
+    uint8_t count;
+};
+
+struct ChatBuffers {
+    std::array<RecentMtFrame, RECENT_MESSAGE_CAPACITY> recent;
+    DecodedQzssMessages decoded;
+};
+
+ChatBuffers *chatBuffers = nullptr;
+
 std::atomic<uint8_t> diagnosticQzssCno[MAX_MICHIBIKI_SV_ID] = {};
 std::atomic<uint8_t> lastQzssCno[MAX_MICHIBIKI_SV_ID] = {};
 std::atomic<uint32_t> lastL1SBySatelliteMs[MAX_MICHIBIKI_SV_ID] = {};
@@ -83,7 +98,6 @@ uint32_t lastNodeHeardUpdateMs = 0;
 bool hasNodeHeardUpdate = false;
 
 uint8_t channelIndex = NO_CHANNEL;
-RecentMtFrame recentMtFrames[RECENT_MESSAGE_CAPACITY] = {};
 std::atomic<bool> enabled{true};
 std::atomic<bool> forwardingEnabled{false};
 std::atomic<bool> cancelForwarding{false};
@@ -348,6 +362,7 @@ void recordMichibikiReception()
 
 RecentMtFrame &rememberReport(uint64_t fingerprint, uint32_t seenAt)
 {
+    auto &recentMtFrames = chatBuffers->recent;
     const uint32_t now = Time::getMillis();
     size_t availableIndex = RECENT_MESSAGE_CAPACITY;
     size_t oldestIndex = RECENT_MESSAGE_CAPACITY;
@@ -906,14 +921,6 @@ const char *dcrInformationTypeText(uint32_t hazard, uint32_t infoType)
         return infoType == 0 ? "発表" : infoType == 1 ? "訂正" : infoType == 2 ? "取消" : "仕様外";
     return infoType < 3 ? (infoType == 0 ? "発表" : infoType == 1 ? "訂正" : "取消") : "未定義";
 }
-
-constexpr uint8_t MAX_DECODED_QZSS_MESSAGES = 16;
-
-struct DecodedQzssMessages {
-    char text[MAX_DECODED_QZSS_MESSAGES][meshtastic_Constants_DATA_PAYLOAD_LEN];
-    uint16_t length[MAX_DECODED_QZSS_MESSAGES];
-    uint8_t count;
-};
 
 bool appendDecodedQzssLine(DecodedQzssMessages &messages, const char *line)
 {
@@ -3018,7 +3025,7 @@ void publishFrame(const uint8_t *payload)
     if (messageType == 44 && isDcxNullMessage(frame))
         return;
 
-    const bool canPublish = channelIndex != NO_CHANNEL && router && service;
+    const bool canPublish = chatBuffers && channelIndex != NO_CHANNEL && router && service;
     if (!canPublish)
         return;
 
@@ -3029,19 +3036,18 @@ void publishFrame(const uint8_t *payload)
                std::none_of(pendingReports.begin(), pendingReports.end(),
                             [&](const auto &pending) { return pending.id == report.fingerprint; });
     };
-    const auto cached =
-        std::find_if(std::begin(recentMtFrames), std::end(recentMtFrames), [satelliteId](const RecentMtFrame &entry) {
-            return entry.hasSatelliteId && entry.satelliteId == satelliteId &&
-                   Throttle::isWithinTimespanMs(entry.receivedAtMs, MESSAGE_DEDUP_INTERVAL_MS);
-        });
-    if (cached != std::end(recentMtFrames)) {
+    auto &recentMtFrames = chatBuffers->recent;
+    const auto cached = std::find_if(recentMtFrames.begin(), recentMtFrames.end(), [satelliteId](const RecentMtFrame &entry) {
+        return entry.hasSatelliteId && entry.satelliteId == satelliteId &&
+               Throttle::isWithinTimespanMs(entry.receivedAtMs, MESSAGE_DEDUP_INTERVAL_MS);
+    });
+    if (cached != recentMtFrames.end()) {
         cached->receivedAtMs = now;
         if (cached->displayComplete && !shouldForward(*cached))
             return;
     }
 
-    // Keep the multi-kilobyte buffer off the loop task stack.
-    static DecodedQzssMessages messages;
+    auto &messages = chatBuffers->decoded;
     if (!(messageType == 43 ? formatDcrMessage(frame, messages) : formatDcxChatMessage(frame, messages)))
         return;
 
@@ -3050,7 +3056,7 @@ void publishFrame(const uint8_t *payload)
         hash.addPart({messages.text[i], messages.length[i]});
     const auto id = hash.value();
     auto &report = rememberReport(id, now);
-    if (cached != std::end(recentMtFrames) && cached != &report)
+    if (cached != recentMtFrames.end() && &*cached != &report)
         cached->hasSatelliteId = false;
     report.satelliteId = satelliteId;
     report.hasSatelliteId = true;
@@ -3134,6 +3140,18 @@ void processUbxMessage()
 void begin()
 {
     setupChannel();
+    if (!chatBuffers) {
+#if defined(ARCH_ESP32) && defined(BOARD_HAS_PSRAM)
+        if (auto *memory = ps_malloc(sizeof(ChatBuffers)))
+            chatBuffers = new (memory) ChatBuffers{};
+#endif
+        if (!chatBuffers)
+            chatBuffers = new (std::nothrow) ChatBuffers{};
+        if (!chatBuffers) {
+            LOG_WARN("QZSS chat buffers unavailable");
+            return;
+        }
+    }
     if (!forwardingThread)
         forwardingThread = new ForwardingThread();
     restoreChatHistory();
@@ -3141,7 +3159,7 @@ void begin()
 
 bool isMeshText(const meshtastic_MeshPacket &packet)
 {
-    if (packet.which_payload_variant != meshtastic_MeshPacket_decoded_tag ||
+    if (!chatBuffers || packet.which_payload_variant != meshtastic_MeshPacket_decoded_tag ||
         packet.decoded.portnum != meshtastic_PortNum_TEXT_MESSAGE_APP || !isBroadcast(packet.to) ||
         !isQzssChannel(packet.channel))
         return false;
