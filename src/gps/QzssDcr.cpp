@@ -55,6 +55,7 @@ constexpr uint8_t SETTINGS_VERSION = 2;
 constexpr char RECENT_CACHE_FILE_NAME[] = "/prefs/qzss_dcr_recent.dat";
 constexpr uint32_t RECENT_CACHE_MAGIC = 0x51445243;
 constexpr uint8_t RECENT_CACHE_VERSION = 1;
+constexpr uint32_t RECENT_CACHE_FLUSH_INTERVAL_MS = 60 * 1000UL;
 constexpr uint32_t CAPTURE_TIMEOUT_MS = 15000;
 constexpr uint32_t DIAGNOSTIC_LOG_INTERVAL_MS = 30000;
 constexpr uint32_t NODE_HEARD_UPDATE_INTERVAL_MS = 10000;
@@ -121,6 +122,8 @@ ChatBuffers *chatBuffers = nullptr;
 PersistedRecentCache recentCacheFileBuffer{};
 concurrency::Lock recentCachePersistenceLock;
 std::atomic<bool> recentCacheDirty{false};
+std::atomic<uint32_t> lastRecentCacheFlushCheckMs{0};
+std::atomic<bool> recentCacheFlushTimerStarted{false};
 
 std::atomic<uint8_t> diagnosticQzssCno[MAX_MICHIBIKI_SV_ID] = {};
 std::atomic<uint8_t> lastQzssCno[MAX_MICHIBIKI_SV_ID] = {};
@@ -517,6 +520,15 @@ bool loadRecentCache()
 
 bool saveRecentCache()
 {
+    const uint32_t now = Time::getMillis();
+    if (!recentCacheFlushTimerStarted.load()) {
+        lastRecentCacheFlushCheckMs.store(now);
+        recentCacheFlushTimerStarted.store(true);
+        return true;
+    }
+    if (!Throttle::hasElapsed(lastRecentCacheFlushCheckMs.load(), RECENT_CACHE_FLUSH_INTERVAL_MS))
+        return true;
+    lastRecentCacheFlushCheckMs.store(now);
     if (!recentCacheDirty.exchange(false))
         return true;
 #ifdef FSCom
@@ -3045,6 +3057,7 @@ void publishIncoming(const IncomingReport &incoming)
 int32_t ForwardingThread::runOnce()
 {
     restoreChatHistory();
+    saveRecentCache();
     for (auto incoming = incomingReports.begin(); incoming != incomingReports.end();) {
         if (Throttle::hasElapsed(incoming->lastPartAt, MULTIPART_TIMEOUT_MS)) {
             incoming = incomingReports.erase(incoming);
@@ -3354,6 +3367,8 @@ void begin()
         }
     }
     loadRecentCache();
+    lastRecentCacheFlushCheckMs.store(Time::getMillis());
+    recentCacheFlushTimerStarted.store(true);
     restoreChatHistory();
     saveRecentCache();
     if (!forwardingThread)
