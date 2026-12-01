@@ -119,6 +119,7 @@ struct ChatBuffers {
 };
 
 ChatBuffers *chatBuffers = nullptr;
+uint32_t nextRecentOrder = 0;
 PersistedRecentCache recentCacheFileBuffer{};
 concurrency::Lock recentCachePersistenceLock;
 std::atomic<bool> recentCacheDirty{false};
@@ -2869,7 +2870,6 @@ enum class TxResult : uint8_t { Pending, Sending, Sent, Released };
 std::atomic<TxResult> txResult{TxResult::Pending};
 uint32_t queuedAt = 0;
 bool historyRestored = false;
-uint32_t nextRecentOrder = 0;
 
 bool canForward()
 {

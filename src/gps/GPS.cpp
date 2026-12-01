@@ -3001,9 +3001,6 @@ bool GPS::whileActive()
                 }
                 nmeaByteCount++;
                 if (charsInBuf > sizeof(UBXscratch) - 10 || c == '\r') {
-                    if (strnstr((char *)UBXscratch, "$GPTXT,01,01,02,u-blox ag - www.u-blox.com*50", charsInBuf)) {
-                        rebootsSeen++;
-                    }
                     charsInBuf = 0;
                 } else {
                     charsInBuf++;

@@ -864,8 +864,7 @@ void drawTextMessageFrame(OLEDDisplay *display, OLEDDisplayUiState *state, int16
 
         const char *msgText = MessageStore::getText(m);
 
-        int wrapWidth = mine ? rightTextWidth : leftTextWidth;
-        const WrappedLinesCacheEntry &wrapped = getWrappedLines(display, msgText, wrapWidth);
+        const WrappedLinesCacheEntry &wrapped = getWrappedLines(display, msgText, textWidth);
         // Per-message wrap-line limit: even if wrapping produces many lines, cap them to prevent
         // a single long message from consuming most or all of the cache.
         size_t wrappedCount = 0;
