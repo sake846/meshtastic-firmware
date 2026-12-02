@@ -107,12 +107,21 @@ void TLoraPagerKeyboard::setBacklight(bool on)
 {
     uint32_t _brightness = 0;
     if (on)
-        _brightness = brightness;
+        _brightness = brightness.load();
 #if ESP_ARDUINO_VERSION >= ESP_ARDUINO_VERSION_VAL(3, 0, 0)
     ledcWrite(KB_BL_PIN, _brightness);
 #else
     ledcWrite(LEDC_BACKLIGHT_CHANNEL, _brightness);
 #endif
+}
+
+void TLoraPagerKeyboard::setBacklightEnabled(bool on)
+{
+    if (on && brightness.load() == 0)
+        brightness.store(40);
+    else if (!on)
+        brightness.store(0);
+    setBacklight(true);
 }
 
 void TLoraPagerKeyboard::pressed(uint8_t key)
@@ -198,18 +207,19 @@ void TLoraPagerKeyboard::hapticFeedback()
 // toggle brightness of the backlight in three steps
 void TLoraPagerKeyboard::toggleBacklight(bool off)
 {
+    uint8_t currentBrightness = brightness.load();
     if (off) {
-        brightness = 0;
+        brightness.store(0);
     } else {
-        if (brightness == 0) {
-            brightness = 40;
-        } else if (brightness == 40) {
-            brightness = 127;
-        } else if (brightness >= 127) {
-            brightness = 0;
+        if (currentBrightness == 0) {
+            brightness.store(40);
+        } else if (currentBrightness == 40) {
+            brightness.store(127);
+        } else if (currentBrightness >= 127) {
+            brightness.store(0);
         }
     }
-    LOG_DEBUG("Toggle backlight: %d", brightness);
+    LOG_DEBUG("Toggle backlight: %d", brightness.load());
 
     setBacklight(true);
 }

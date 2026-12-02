@@ -8,6 +8,21 @@
 #include "comms/PacketServer.h"
 #include "graphics/DeviceScreen.h"
 #include "graphics/driver/DisplayDriverConfig.h"
+#if defined(T_LORA_PAGER)
+#include "graphics/driver/DisplayDriver.h"
+#include "input/cardKbI2cImpl.h"
+
+static bool isPagerKeyboardBacklightEnabled()
+{
+    return cardKbI2cImpl && cardKbI2cImpl->isKeyboardBacklightEnabled();
+}
+
+static void setPagerKeyboardBacklightEnabled(bool enabled)
+{
+    if (cardKbI2cImpl)
+        cardKbI2cImpl->setKeyboardBacklightEnabled(enabled);
+}
+#endif
 #if HAS_MUI_MIRROR
 #include "NodeDB.h"
 #include "graphics/DisplayMirror.h"
@@ -633,7 +648,7 @@ void openQzssSettings(lv_event_t *event)
     qzssRescanButton = lv_button_create(panel);
     add_style_settings_button_style(qzssRescanButton);
     lv_obj_set_style_shadow_width(qzssRescanButton, 0, LV_PART_MAIN);
-    lv_obj_set_size(qzssRescanButton, 208, 28);
+    lv_obj_set_size(qzssRescanButton, LV_SIZE_CONTENT, 28);
     lv_obj_align(qzssRescanButton, LV_ALIGN_BOTTOM_MID, 0, -35);
     qzssRescanButtonLabel = lv_label_create(qzssRescanButton);
     lv_label_set_text(qzssRescanButtonLabel, "Reset M10");
@@ -692,8 +707,8 @@ void addQzssSettings()
     if (!group)
         return;
 #if defined(T_DECK)
-    // Match LVGL's standard dropdown height instead of the timezone panel's compact override.
-    lv_obj_set_style_max_height(lv_dropdown_get_list(objects.settings_tzzone), LV_DPI_DEF * 2, LV_PART_MAIN);
+    // Keep the bottom action row close to the timezone picker.
+    lv_obj_set_height(objects.settings_timezone, 160);
 #endif
     added = true;
 
@@ -916,6 +931,10 @@ void tftSetup(void)
 #endif
 
     if (deviceScreen) {
+#if defined(T_LORA_PAGER)
+        if (auto *displayDriver = deviceScreen->getDisplayDriver())
+            displayDriver->setKeyboardBacklightCallbacks(isPagerKeyboardBacklightEnabled, setPagerKeyboardBacklightEnabled);
+#endif
 #if HAS_MUI_MIRROR
         // LVGL is up and the UI task has not started, which DisplayMirror::start needs
         DisplayMirror::start(deviceScreen->getDisplayDriver());

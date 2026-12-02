@@ -3095,7 +3095,10 @@ bool GPS::whileActive()
 #endif
                 UBXscratch[charsInBuf] = c;
 #if GPS_DEBUG
-                debugmsg += vformat("%c", (c >= 32 && c <= 126) ? c : '.');
+                static constexpr char hexDigits[] = "0123456789ABCDEF";
+                debugmsg += hexDigits[(c >> 4) & 0x0F];
+                debugmsg += hexDigits[c & 0x0F];
+                debugmsg += ' ';
 #endif
                 if (c == '$')
                     lastDollarByteCount = nmeaByteCount;

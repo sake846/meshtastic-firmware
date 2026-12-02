@@ -18,6 +18,8 @@ class KbI2cBase : public Observable<const InputEvent *>, public concurrency::OST
     // deleter must be instantiated in the .cpp where the type is complete
     ~KbI2cBase();
     void toggleBacklight(bool on);
+    bool isKeyboardBacklightEnabled() const;
+    void setKeyboardBacklightEnabled(bool on);
 
   protected:
     virtual int32_t runOnce() override;

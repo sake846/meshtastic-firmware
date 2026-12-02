@@ -47,6 +47,8 @@ class TCA8418KeyboardBase
     virtual void trigger(void);
 
     virtual void setBacklight(bool on);
+    virtual bool isBacklightEnabled() const { return false; }
+    virtual void setBacklightEnabled(bool on) { setBacklight(on); }
 
     // Key events available
     virtual bool hasEvent(void) const;
