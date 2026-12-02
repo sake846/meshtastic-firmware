@@ -10,17 +10,16 @@
 #include "graphics/driver/DisplayDriverConfig.h"
 #if defined(T_LORA_PAGER)
 #include "graphics/driver/DisplayDriver.h"
-#include "input/cardKbI2cImpl.h"
+#include "input/TLoraPagerKeyboard.h"
 
 static bool isPagerKeyboardBacklightEnabled()
 {
-    return cardKbI2cImpl && cardKbI2cImpl->isKeyboardBacklightEnabled();
+    return pagerKeyboardBacklightIsEnabled();
 }
 
 static void setPagerKeyboardBacklightEnabled(bool enabled)
 {
-    if (cardKbI2cImpl)
-        cardKbI2cImpl->setKeyboardBacklightEnabled(enabled);
+    pagerKeyboardBacklightSetEnabled(enabled);
 }
 #endif
 #if HAS_MUI_MIRROR

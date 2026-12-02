@@ -3,6 +3,8 @@
 #include "TLoraPagerKeyboard.h"
 #include "main.h"
 
+#include <atomic>
+
 #ifndef LEDC_BACKLIGHT_CHANNEL
 #define LEDC_BACKLIGHT_CHANNEL 4
 #endif
@@ -20,6 +22,51 @@
 #define _TCA8418_NUM_KEYS 31
 
 #define _TCA8418_MULTI_TAP_THRESHOLD 1500
+
+namespace {
+std::atomic<uint8_t> keyboardBacklightBrightness{0};
+bool keyboardBacklightPwmAttached = false;
+
+void initializeKeyboardBacklightPwm()
+{
+    if (keyboardBacklightPwmAttached)
+        return;
+
+#if ESP_ARDUINO_VERSION >= ESP_ARDUINO_VERSION_VAL(3, 0, 0)
+    ledcAttach(KB_BL_PIN, LEDC_BACKLIGHT_FREQ, LEDC_BACKLIGHT_BIT_WIDTH);
+#else
+    ledcSetup(LEDC_BACKLIGHT_CHANNEL, LEDC_BACKLIGHT_FREQ, LEDC_BACKLIGHT_BIT_WIDTH);
+    ledcAttachPin(KB_BL_PIN, LEDC_BACKLIGHT_CHANNEL);
+#endif
+    pinMode(KB_BL_PIN, OUTPUT);
+    digitalWrite(KB_BL_PIN, LOW);
+    keyboardBacklightPwmAttached = true;
+}
+
+void writeKeyboardBacklight(uint32_t brightness)
+{
+    initializeKeyboardBacklightPwm();
+#if ESP_ARDUINO_VERSION >= ESP_ARDUINO_VERSION_VAL(3, 0, 0)
+    ledcWrite(KB_BL_PIN, brightness);
+#else
+    ledcWrite(LEDC_BACKLIGHT_CHANNEL, brightness);
+#endif
+}
+} // namespace
+
+bool pagerKeyboardBacklightIsEnabled()
+{
+    return keyboardBacklightBrightness.load() > 0;
+}
+
+void pagerKeyboardBacklightSetEnabled(bool enabled)
+{
+    if (enabled && keyboardBacklightBrightness.load() == 0)
+        keyboardBacklightBrightness.store(40);
+    else if (!enabled)
+        keyboardBacklightBrightness.store(0);
+    writeKeyboardBacklight(keyboardBacklightBrightness.load());
+}
 
 using Key = TCA8418KeyboardBase::TCA8418Key;
 
@@ -68,20 +115,12 @@ TLoraPagerKeyboard::TLoraPagerKeyboard()
     : TCA8418KeyboardBase(_TCA8418_ROWS, _TCA8418_COLS), modifierFlag(0), last_modifier_time(0), last_key(UINT8_MAX),
       next_key(UINT8_MAX), last_tap(0L), char_idx(0), tap_interval(0)
 {
-#if ESP_ARDUINO_VERSION >= ESP_ARDUINO_VERSION_VAL(3, 0, 0)
-    ledcAttach(KB_BL_PIN, LEDC_BACKLIGHT_FREQ, LEDC_BACKLIGHT_BIT_WIDTH);
-#else
-    ledcSetup(LEDC_BACKLIGHT_CHANNEL, LEDC_BACKLIGHT_FREQ, LEDC_BACKLIGHT_BIT_WIDTH);
-    ledcAttachPin(KB_BL_PIN, LEDC_BACKLIGHT_CHANNEL);
-#endif
     reset();
 }
 
 void TLoraPagerKeyboard::reset(void)
 {
     TCA8418KeyboardBase::reset();
-    pinMode(KB_BL_PIN, OUTPUT);
-    digitalWrite(KB_BL_PIN, LOW);
     setBacklight(false);
 }
 
@@ -105,23 +144,17 @@ void TLoraPagerKeyboard::trigger()
 
 void TLoraPagerKeyboard::setBacklight(bool on)
 {
-    uint32_t _brightness = 0;
-    if (on)
-        _brightness = brightness.load();
-#if ESP_ARDUINO_VERSION >= ESP_ARDUINO_VERSION_VAL(3, 0, 0)
-    ledcWrite(KB_BL_PIN, _brightness);
-#else
-    ledcWrite(LEDC_BACKLIGHT_CHANNEL, _brightness);
-#endif
+    writeKeyboardBacklight(on ? keyboardBacklightBrightness.load() : 0);
+}
+
+bool TLoraPagerKeyboard::isBacklightEnabled() const
+{
+    return pagerKeyboardBacklightIsEnabled();
 }
 
 void TLoraPagerKeyboard::setBacklightEnabled(bool on)
 {
-    if (on && brightness.load() == 0)
-        brightness.store(40);
-    else if (!on)
-        brightness.store(0);
-    setBacklight(true);
+    pagerKeyboardBacklightSetEnabled(on);
 }
 
 void TLoraPagerKeyboard::pressed(uint8_t key)
@@ -207,19 +240,19 @@ void TLoraPagerKeyboard::hapticFeedback()
 // toggle brightness of the backlight in three steps
 void TLoraPagerKeyboard::toggleBacklight(bool off)
 {
-    uint8_t currentBrightness = brightness.load();
+    uint8_t currentBrightness = keyboardBacklightBrightness.load();
     if (off) {
-        brightness.store(0);
+        keyboardBacklightBrightness.store(0);
     } else {
         if (currentBrightness == 0) {
-            brightness.store(40);
+            keyboardBacklightBrightness.store(40);
         } else if (currentBrightness == 40) {
-            brightness.store(127);
+            keyboardBacklightBrightness.store(127);
         } else if (currentBrightness >= 127) {
-            brightness.store(0);
+            keyboardBacklightBrightness.store(0);
         }
     }
-    LOG_DEBUG("Toggle backlight: %d", brightness.load());
+    LOG_DEBUG("Toggle backlight: %d", keyboardBacklightBrightness.load());
 
     setBacklight(true);
 }

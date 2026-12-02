@@ -1,5 +1,7 @@
 #include "TCA8418KeyboardBase.h"
-#include <atomic>
+
+bool pagerKeyboardBacklightIsEnabled();
+void pagerKeyboardBacklightSetEnabled(bool enabled);
 
 class TLoraPagerKeyboard : public TCA8418KeyboardBase
 {
@@ -8,7 +10,7 @@ class TLoraPagerKeyboard : public TCA8418KeyboardBase
     void reset(void);
     void trigger(void) override;
     void setBacklight(bool on) override;
-    bool isBacklightEnabled() const override { return brightness.load() > 0; }
+    bool isBacklightEnabled() const override;
     void setBacklightEnabled(bool on) override;
     virtual ~TLoraPagerKeyboard() {}
 
@@ -29,5 +31,4 @@ class TLoraPagerKeyboard : public TCA8418KeyboardBase
     uint32_t last_tap;
     uint8_t char_idx;
     int32_t tap_interval;
-    std::atomic<uint8_t> brightness{0};
 };
