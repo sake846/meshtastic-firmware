@@ -142,6 +142,12 @@ class GPS : private concurrency::OSThread
 #if defined(HAS_QZSS_DCR)
     void setQzssDcrEnabled(bool enabled);
 #endif
+#if defined(T_DECK) || defined(T_LORA_PAGER)
+    enum class M10ResetStatus : uint8_t { Idle, Requested, Running, Complete, NotFound, ResetFailed, Unavailable };
+    bool requestM10Reset();
+    M10ResetStatus getM10ResetStatus() const { return m10ResetStatus.load(); }
+    int32_t getDetectedBaud() const { return detectedBaud; }
+#endif
 
     // Change the power state of the GPS - for power saving / shutdown
     void setPowerState(GPSPowerState newState, uint32_t sleepMs = 0);
@@ -263,6 +269,13 @@ class GPS : private concurrency::OSThread
 
     uint8_t speedSelect = 0;
     uint8_t probeTries = 0;
+#if defined(T_DECK) || defined(T_LORA_PAGER)
+    std::atomic<M10ResetStatus> m10ResetStatus{M10ResetStatus::Idle};
+    bool manualM10ResetActive = false;
+    bool manualM10ResetDone = false;
+    bool manualM10ResetIssued = false;
+    uint8_t manualM10ResetSpeedIndex = 0;
+#endif
 #if defined(T_LORA_PAGER)
     bool pagerGpsPowerCycled = false;
 #endif
@@ -299,6 +312,10 @@ class GPS : private concurrency::OSThread
     uint8_t m10CommandIndex = 0;
     UbxAck m10Ack;
     bool continueM10Setup();
+#if defined(T_DECK) || defined(T_LORA_PAGER)
+    bool probeM10AtBaud(int serialSpeed);
+    void resetM10Configuration();
+#endif
 
 #if defined(HAS_QZSS_DCR)
     std::atomic<bool> qzssDcrConfigPending{false};

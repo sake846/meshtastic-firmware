@@ -38,6 +38,14 @@ void earlyInitVariant()
     io.pinMode(EXPANDS_SD_PULLEN, INPUT);
 }
 
+void resetPagerGpsReceiver()
+{
+    io.digitalWrite(EXPANDS_GPS_RST, LOW);
+    delay(10);
+    io.digitalWrite(EXPANDS_GPS_RST, HIGH);
+    delay(150);
+}
+
 void powerCyclePagerGpsReceiver()
 {
     io.digitalWrite(EXPANDS_GPS_EN, LOW);

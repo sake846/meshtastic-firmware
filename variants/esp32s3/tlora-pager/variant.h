@@ -101,6 +101,7 @@
 #define EXPANDS_NFC_EN (5)
 #define EXPANDS_GPS_RST (7)
 #if defined(T_LORA_PAGER)
+void resetPagerGpsReceiver();
 void powerCyclePagerGpsReceiver();
 #endif
 #define EXPANDS_KB_EN (8)

@@ -789,6 +789,10 @@ static const int rareSerialSpeeds[1] = {GPS_BAUDRATE};
 static const int serialSpeeds[3] = {9600, 115200, 38400};
 static const int rareSerialSpeeds[3] = {4800, 57600, GPS_BAUDRATE};
 #endif
+#if defined(T_DECK) || defined(T_LORA_PAGER)
+static constexpr int M10_DEFAULT_BAUDRATE = 38400;
+static const int manualM10ResetSpeeds[] = {4800, 9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600};
+#endif
 
 #ifndef GPS_PROBETRIES
 #define GPS_PROBETRIES 2
@@ -1101,6 +1105,32 @@ bool GPS::continueM10Setup()
     return false;
 }
 
+#if defined(T_DECK) || defined(T_LORA_PAGER)
+bool GPS::probeM10AtBaud(int serialSpeed)
+{
+    restartSerial(_serial_gps, serialSpeed);
+    delay(100);
+    clearBuffer();
+
+    uint8_t response[768] = {};
+    const uint8_t length = makeUBXPacket(0x0A, 0x04, 0, nullptr);
+    _serial_gps->write(UBXscratch, length);
+    const uint16_t responseLength = getACK(response, sizeof(response), 0x0A, 0x04, 900);
+    return responseLength >= 40 && memcmp(&response[30], "000A0000", 8) == 0;
+}
+
+void GPS::resetM10Configuration()
+{
+    // A cold hardware reset clears both configuration and backup data left by other firmware.
+    static const uint8_t resetPayload[] = {0xFF, 0xFF, 0x00, 0x00};
+    const uint8_t length = makeUBXPacket(0x06, 0x04, sizeof(resetPayload), resetPayload);
+    _serial_gps->write(UBXscratch, length);
+    _serial_gps->flush();
+    restartSerial(_serial_gps, M10_DEFAULT_BAUDRATE);
+    delay(1000);
+}
+#endif
+
 /**
  * @brief  Setup the GPS based on the model detected.
  *  We detect the GPS by cycling through a set of baud rates, first common then rare.
@@ -1126,58 +1156,95 @@ bool GPS::setup()
     if (!didSerialInit) {
         int msglen = 0;
         if (tx_gpio && gnssModel == GNSS_MODEL_UNKNOWN) {
-            if (!hasProbeCache && !triedProbeCache) {
-                (void)loadProbeCache();
-            }
-
-            if (hasProbeCache && !triedProbeCache) {
-                triedProbeCache = true;
-                if (!verifyCachedProbePresence()) {
-                    currentStep = 0;
-                    speedSelect = 0;
-                    probeTries = 0;
+#if defined(T_DECK) || defined(T_LORA_PAGER)
+            if (manualM10ResetActive) {
+                const int baud = manualM10ResetSpeeds[manualM10ResetSpeedIndex];
+                if (probeM10AtBaud(baud)) {
+                    gnssModel = GNSS_MODEL_UBLOX10;
+                    detectedBaud = baud;
+                } else if (++manualM10ResetSpeedIndex == array_count(manualM10ResetSpeeds)) {
+                    LOG_WARN("Manual M10 reset found no receiver");
+                    manualM10ResetActive = false;
+                    m10ResetStatus.store(manualM10ResetIssued ? M10ResetStatus::ResetFailed : M10ResetStatus::NotFound);
+                    return true;
+                } else {
+                    currentDelay = 20;
                 }
-            }
-
-            if (gnssModel == GNSS_MODEL_UNKNOWN && probeTries < GPS_PROBETRIES) {
-                // No usable cache: walk common baud rates first.
-                gnssModel = probe(serialSpeeds[speedSelect]);
-                if (gnssModel != GNSS_MODEL_UNKNOWN) {
-                    detectedBaud = serialSpeeds[speedSelect];
-                } else if (currentStep == 0 && ++speedSelect == array_count(serialSpeeds)) {
-                    speedSelect = 0;
-                    ++probeTries;
+            } else {
+#endif
+                if (!hasProbeCache && !triedProbeCache) {
+                    (void)loadProbeCache();
                 }
-            }
-            // Rare Serial Speeds
-#ifndef CONFIG_IDF_TARGET_ESP32C6
-            else if (gnssModel == GNSS_MODEL_UNKNOWN && probeTries == GPS_PROBETRIES) {
-                // Then try less common baud rates before giving up.
-                gnssModel = probe(rareSerialSpeeds[speedSelect]);
-                if (gnssModel != GNSS_MODEL_UNKNOWN) {
-                    detectedBaud = rareSerialSpeeds[speedSelect];
-                } else if (currentStep == 0 && ++speedSelect == array_count(rareSerialSpeeds)) {
-#if defined(T_LORA_PAGER)
-                    if (!pagerGpsPowerCycled) {
-                        LOG_WARN("GPS probe failed; power-cycling Pager GNSS and retrying");
-                        pagerGpsPowerCycled = true;
-                        powerCyclePagerGpsReceiver();
+
+                if (hasProbeCache && !triedProbeCache) {
+                    triedProbeCache = true;
+                    if (!verifyCachedProbePresence()) {
+                        currentStep = 0;
                         speedSelect = 0;
                         probeTries = 0;
-                        currentStep = 0;
-                        currentDelay = 2000;
-                        return false;
                     }
-#endif
-                    LOG_WARN("Give up GPS probe, set to %d", GPS_BAUDRATE);
-                    // Sweep afresh if the GPS is enabled again, rather than index past the end of the table.
-                    speedSelect = 0;
-                    probeTries = 0;
-                    return true;
                 }
+
+                if (gnssModel == GNSS_MODEL_UNKNOWN && probeTries < GPS_PROBETRIES) {
+                    // No usable cache: walk common baud rates first.
+                    gnssModel = probe(serialSpeeds[speedSelect]);
+                    if (gnssModel != GNSS_MODEL_UNKNOWN) {
+                        detectedBaud = serialSpeeds[speedSelect];
+                    } else if (currentStep == 0 && ++speedSelect == array_count(serialSpeeds)) {
+                        speedSelect = 0;
+                        ++probeTries;
+                    }
+                }
+                // Rare Serial Speeds
+#ifndef CONFIG_IDF_TARGET_ESP32C6
+                else if (gnssModel == GNSS_MODEL_UNKNOWN && probeTries == GPS_PROBETRIES) {
+                    // Then try less common baud rates before giving up.
+                    gnssModel = probe(rareSerialSpeeds[speedSelect]);
+                    if (gnssModel != GNSS_MODEL_UNKNOWN) {
+                        detectedBaud = rareSerialSpeeds[speedSelect];
+                    } else if (currentStep == 0 && ++speedSelect == array_count(rareSerialSpeeds)) {
+#if defined(T_LORA_PAGER)
+                        if (!pagerGpsPowerCycled) {
+                            LOG_WARN("GPS probe failed; power-cycling Pager GNSS and retrying");
+                            pagerGpsPowerCycled = true;
+                            powerCyclePagerGpsReceiver();
+                            speedSelect = 0;
+                            probeTries = 0;
+                            currentStep = 0;
+                            currentDelay = 2000;
+                            return false;
+                        }
+#endif
+                        LOG_WARN("Give up GPS probe, set to %d", GPS_BAUDRATE);
+                        // Sweep afresh if the GPS is enabled again, rather than index past the end of the table.
+                        speedSelect = 0;
+                        probeTries = 0;
+                        return true;
+                    }
+                }
+#endif
+#if defined(T_DECK) || defined(T_LORA_PAGER)
             }
 #endif
         }
+#if defined(T_DECK) || defined(T_LORA_PAGER)
+        else if (manualM10ResetActive) {
+            return true;
+        }
+#endif
+
+#if defined(T_DECK) || defined(T_LORA_PAGER)
+        if (manualM10ResetActive && gnssModel == GNSS_MODEL_UBLOX10 && !manualM10ResetDone) {
+            resetM10Configuration();
+            manualM10ResetIssued = true;
+            manualM10ResetDone = true;
+            gnssModel = GNSS_MODEL_UNKNOWN;
+            detectedBaud = M10_DEFAULT_BAUDRATE;
+            manualM10ResetSpeedIndex = 0;
+            currentDelay = 20;
+            return false;
+        }
+#endif
 
         if (gnssModel != GNSS_MODEL_UNKNOWN) {
             setConnected();
@@ -1895,6 +1962,51 @@ void setGgaAltitude(meshtastic_Position &p, TinyGPSAltitude &altitude, TinyGPSAl
 }
 int32_t GPS::runOnce()
 {
+#if defined(T_DECK) || defined(T_LORA_PAGER)
+    if (m10ResetStatus.load() == M10ResetStatus::Requested) {
+        if (!_serial_gps || config.position.gps_mode == meshtastic_Config_PositionConfig_GpsMode_NOT_PRESENT) {
+            m10ResetStatus.store(M10ResetStatus::Unavailable);
+            return 5000;
+        }
+
+#if defined(ARCH_ESP32) && defined(HAS_QZSS_DCR)
+        setQzssUartWake(false);
+#endif
+        enabled = true;
+        scheduling.reset();
+        scheduling.informSearching();
+        setPowerState(GPS_ACTIVE);
+        gnssModel = GNSS_MODEL_UNKNOWN;
+        detectedBaud = GPS_BAUDRATE;
+        currentStep = 0;
+        speedSelect = 0;
+        probeTries = 0;
+        manualM10ResetSpeedIndex = 0;
+        manualM10ResetActive = true;
+        manualM10ResetDone = false;
+        manualM10ResetIssued = false;
+#if defined(T_LORA_PAGER)
+        resetPagerGpsReceiver();
+        manualM10ResetDone = true;
+        manualM10ResetIssued = true;
+#endif
+        hasGPS = false;
+        GPSInitFinished = false;
+        didSerialInit = false;
+        m10SetupPhase = M10SetupPhase::Idle;
+        m10CommandIndex = 0;
+        hasProbeCache = false;
+        triedProbeCache = true;
+        clearProbeCache();
+#if defined(HAS_QZSS_DCR)
+        QzssDcr::setUbloxM10Detected(false);
+#endif
+        currentDelay = 20;
+        setInterval(currentDelay);
+        m10ResetStatus.store(M10ResetStatus::Running);
+        return currentDelay;
+    }
+#endif
 #if defined(SENSECAP_INDICATOR)
     // No model probe on the bridged fake UART (the module only streams
     // NMEA), but the user's GPS mode setting must still be honored
@@ -1920,8 +2032,21 @@ int32_t GPS::runOnce()
 
         if (gnssModel == GNSS_MODEL_UNKNOWN) {
             LOG_WARN("GPS not detected; not present this boot");
+#if defined(T_DECK) || defined(T_LORA_PAGER)
+            if (manualM10ResetActive) {
+                manualM10ResetActive = false;
+                m10ResetStatus.store(manualM10ResetIssued ? M10ResetStatus::ResetFailed : M10ResetStatus::NotFound);
+            }
+#endif
             return disable();
         }
+
+#if defined(T_DECK) || defined(T_LORA_PAGER)
+        if (manualM10ResetActive) {
+            manualM10ResetActive = false;
+            m10ResetStatus.store(M10ResetStatus::Complete);
+        }
+#endif
 
         // We have now loaded our saved preferences from flash
         if (config.position.gps_mode != meshtastic_Config_PositionConfig_GpsMode_ENABLED) {
@@ -3085,6 +3210,23 @@ void GPS::setQzssDcrEnabled(bool enabled)
     if (!GPSInitFinished || powerState == GPS_ACTIVE || powerState == GPS_IDLE)
         setInterval(1);
 }
+
+#if defined(T_DECK) || defined(T_LORA_PAGER)
+bool GPS::requestM10Reset()
+{
+    const auto status = m10ResetStatus.load();
+    if (status == M10ResetStatus::Requested || status == M10ResetStatus::Running)
+        return false;
+    if (!_serial_gps || config.position.gps_mode == meshtastic_Config_PositionConfig_GpsMode_NOT_PRESENT) {
+        m10ResetStatus.store(M10ResetStatus::Unavailable);
+        return false;
+    }
+
+    m10ResetStatus.store(M10ResetStatus::Requested);
+    setInterval(1);
+    return true;
+}
+#endif
 
 void QzssDcr::setReceptionEnabled(bool enabled)
 {
