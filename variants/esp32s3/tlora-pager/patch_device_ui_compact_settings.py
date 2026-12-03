@@ -22,8 +22,8 @@ old = b"""    ui_init();
 new = b"""    ui_init();
     apply_hotfix();
 
-    lv_obj_set_size(ui_AdvancedSettingsPanel, 260, LV_PCT(92));
-    lv_obj_set_size(ui_SettingsTabView, LV_PCT(100), LV_PCT(100));
+    lv_obj_set_height(ui_AdvancedSettingsPanel, LV_PCT(92));
+    lv_obj_set_height(ui_SettingsTabView, LV_PCT(100));
     lv_tabview_set_tab_bar_size(ui_SettingsTabView, 22);
     lv_obj_set_flex_align(objects.tab_page_basic_settings, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER,
                           LV_FLEX_ALIGN_START);
@@ -46,8 +46,7 @@ new = b"""    ui_init();
     for (lv_obj_t *button : basicSettingsButtons) {
         if (!button)
             continue;
-        lv_obj_set_width(button, LV_PCT(62));
-        lv_obj_set_height(button, 28);
+        lv_obj_set_height(button, 24);
     }
 
     lv_obj_t *advancedSettingsPages[] = {ui_TabPageGeneral, ui_TabPageRadio, ui_TabPageModules};
@@ -58,8 +57,7 @@ new = b"""    ui_init();
             lv_obj_t *button = lv_obj_get_child(page, i);
             if (!lv_obj_check_type(button, &lv_button_class))
                 continue;
-            lv_obj_set_width(button, LV_PCT(84));
-            lv_obj_set_height(button, 28);
+            lv_obj_set_height(button, 24);
         }
     }
 
@@ -72,17 +70,27 @@ new = b"""    ui_init();
     for (lv_obj_t *dropdown : settingsDropdowns) {
         if (!dropdown)
             continue;
-        if (lv_obj_get_width(dropdown) > 160)
-            lv_obj_set_width(dropdown, 160);
-        lv_obj_set_height(dropdown, 28);
+        lv_obj_set_height(dropdown, 24);
     }"""
 
 old = old.replace(b"\n", newline)
 new = new.replace(b"\n", newline)
 if source.count(new) == 1:
-    pass
+    timezone_button = b"    lv_obj_remove_flag(objects.basic_settings_timezone_button, LV_OBJ_FLAG_HIDDEN);"
+    joined_lines = new + timezone_button
+    if source.count(joined_lines) == 1:
+        source = source.replace(joined_lines, new + newline + timezone_button, 1)
 elif source.count(old) == 1:
-    source = source.replace(old, new, 1)
+    legacy_layout = b"    lv_obj_set_size(ui_AdvancedSettingsPanel, 260, LV_PCT(92));"
+    if source.count(legacy_layout) == 1:
+        start = source.index(old) + len(old)
+        end = source.index(
+            b"    lv_obj_remove_flag(objects.basic_settings_timezone_button, LV_OBJ_FLAG_HIDDEN);",
+            start,
+        )
+        source = source[:start] + new[len(old) :] + newline + source[end:]
+    else:
+        source = source.replace(old, new, 1)
 else:
     raise RuntimeError("unexpected Pager device UI screen initializer")
 
