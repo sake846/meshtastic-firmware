@@ -96,6 +96,7 @@
 #define EXPANDS_KB_RST (2)
 // AudioThread powers the amp on/off around playback via this (opt-in) hook.
 #define AUDIO_AMP_ENABLE(on) io.digitalWrite(EXPANDS_AMP_EN, (on) ? HIGH : LOW)
+#define AUDIO_AMP_SETTLE_MS 150 // NS4150B typical startup is 120 ms.
 #define EXPANDS_LORA_EN (3)
 #define EXPANDS_GPS_EN (4)
 #define EXPANDS_NFC_EN (5)

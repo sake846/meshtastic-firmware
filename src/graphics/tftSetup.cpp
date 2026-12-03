@@ -384,21 +384,23 @@ void closeRescanPopup()
 
 void closeRescanPopupOnEscape(lv_event_t *event)
 {
-    if (lv_event_get_key(event) == LV_KEY_ESC && !rescanInProgress)
+    if (lv_event_get_key(event) == LV_KEY_ESC)
         closeRescanPopup();
 }
 
-void addRescanPopupDoneButton()
+void addRescanPopupButton(const char *text)
 {
-    if (rescanPopupDone)
+    if (rescanPopupDone) {
+        lv_label_set_text(lv_obj_get_child(rescanPopupDone, 0), text);
         return;
+    }
 
     rescanPopupDone = lv_button_create(rescanPopup);
     add_style_settings_button_style(rescanPopupDone);
     lv_obj_set_size(rescanPopupDone, 80, 28);
     lv_obj_align(rescanPopupDone, LV_ALIGN_BOTTOM_MID, 0, -8);
     auto *label = lv_label_create(rescanPopupDone);
-    lv_label_set_text(label, "Done");
+    lv_label_set_text(label, text);
     lv_obj_center(label);
     lv_group_add_obj(rescanPopupGroup, rescanPopupDone);
     lv_group_focus_obj(rescanPopupDone);
@@ -480,10 +482,11 @@ void showRescanPopup(const char *text, bool searching)
     if (searching) {
         deleteRescanPopupButton(rescanPopupConfirm);
         deleteRescanPopupButton(rescanPopupCancel);
+        addRescanPopupButton("Close");
     } else {
         deleteRescanPopupButton(rescanPopupConfirm);
         deleteRescanPopupButton(rescanPopupCancel);
-        addRescanPopupDoneButton();
+        addRescanPopupButton("Done");
     }
 }
 

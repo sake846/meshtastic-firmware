@@ -2,60 +2,200 @@
 
 <img src=".github/meshtastic_logo.png" alt="Meshtastic logo" width="80"/>
 
-<h1>Meshtastic Firmware</h1>
+<h1>Meshtastic Firmware · QZSS / T-LoRa Pager</h1>
 
-<p>Open-source firmware for long-range, low-power LoRa mesh communication.</p>
+<p>みちびきの災危通報と T-LoRa Pager の操作マニュアル</p>
 
 <p>
-  <a href="https://meshtastic.org/">Website</a> ·
-  <a href="https://meshtastic.org/docs/">Documentation</a> ·
-  <a href="https://github.com/meshtastic/firmware">Upstream project</a>
+  <a href="https://meshtastic.org/">Meshtastic 公式サイト</a> ·
+  <a href="https://meshtastic.org/docs/">公式ドキュメント</a> ·
+  <a href="https://github.com/meshtastic/firmware">フォーク元</a>
 </p>
 
 </div>
 
-## About
+Meshtastic は、携帯回線やインターネットを使わず、LoRa 無線でメッセージや位置情報などをやり取りするファームウェアです。このフォークの `dev-qzss-l1s` ブランチでは、みちびきの災害・危機管理通報を受信する機能を追加し、LILYGO T-LoRa Pager の本体画面と物理キーでの操作を改良しています。
 
-Meshtastic lets radio devices exchange text messages, location, and telemetry over a decentralized LoRa mesh. A phone or computer can connect to a radio over Bluetooth, Wi-Fi, or USB; mesh communication does not require cellular service or internet access.
+- [T-LoRa Pager の操作](#t-lora-pager-の操作) · [左右ペインの移動](#左右ペインを移動する) · [チャット](#チャットの閲覧と送信) · [地図](#地図を操作する)
+- [QZSS（みちびき）の災危通報](#qzssみちびきの災危通報) · [受信設定](#衛星から受信する) · [受信表示](#受信状態を確認する) · [LoRa 転送](#lora-で近くの端末に届ける) · [M10 の再検出](#m10-を検出できないとき)
+- [ビルドと書き込み](#ビルドと書き込み)
 
-This repository contains firmware for a range of embedded and Linux-based devices. It is built with PlatformIO and C++17. Hardware variants define the board-specific radio, display, GPS, and power configuration.
+## T-LoRa Pager の操作
 
-### QZSS L1S support
+以下は `tlora-pager-tft` でビルドした MUI（Meshtastic UI）の操作です。画面左のアイコン列で画面を選び、右ペインでその画面の一覧や設定を操作します。このフォークでは、ロータリーで選択した項目が見えるよう、フォーカスの移動とスクロールを調整しています。
 
-The `dev-qzss-l1s` branch adds optional QZSS L1S Disaster and Crisis Management Report (DCR) reception for compatible u-blox M10 GNSS receivers. On supported builds, the firmware can decode received DCR messages and surface them to the connected Meshtastic client.
+### 左右ペインを移動する
 
-## For device users
+1. 画面が消えていたら、ロータリーを回すか押して点灯させます。
+2. **左から右へ移るには**、左メニューでロータリーを回してホーム、ノード、グループ、メッセージ、地図、設定のいずれかを選び、短く押します。
+3. 右ペインではロータリーを回して項目を選び、短く押して開きます。たとえば設定画面に入ったら、右ペインで `Screen Brightness` を選ぶと明るさのダイアログが開きます。
+4. **右から左へ戻るには**、`SYM` を押してからロータリーを押します。文字入力欄の外では Backspace も使えます。設定ダイアログや地図の操作ボタンからは、最初の操作で一つ前の状態に戻ります。右ペインにとどまっている場合は、同じ操作を繰り返して左メニューに戻ります。
 
-- [Check supported devices and get started](https://meshtastic.org/docs/getting-started/)
-- [Flash firmware](https://meshtastic.org/docs/getting-started/flashing-firmware/)
-- [Open the Meshtastic web flasher](https://flasher.meshtastic.org/)
-- [Read the configuration guides](https://meshtastic.org/docs/configuration/)
+`SYM` を使う操作では、`SYM` を一度押して離してから、次のキーやロータリーを操作します。入力欄の Backspace は文字の削除です。
 
-The web flasher provides released firmware. To use changes from this development branch, build and flash a firmware image from this repository.
+### 初回設定と表示設定
 
-## Build from source
+初回設定画面が出たら、`Region` で使用場所に合った地域を選びます。日本で使う場合は `JP` です。`Short Name` と `Long Name` を入力し、`OK` で確定します。すでに設定済みの端末では、左メニューの歯車を開き、右ペインの `Settings` タブで地域や名前を確認できます。 [Meshtastic の初期設定](https://meshtastic.org/docs/getting-started/initial-config/)
 
-Install Git and PlatformIO, then follow the [firmware build guide](https://meshtastic.org/docs/development/firmware/build/). Choose a PlatformIO environment for your board and build it with:
+`Settings` タブでは次の項目も設定できます。
+
+| 用途                             | 項目と操作                                                                                                                                                       |
+| -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 時刻を日本時間で表示する         | `Timezone` を開き、選択欄で `Japan (UTC+9)` を選んで `OK` を押します。衛星から直接受信した通報の発表時刻なども、変換できる場合は端末のタイムゾーンで表示します。 |
+| 画面を明るくする                 | `Screen Brightness` を開き、スライダーを選択します。ロータリーを押して調整に入り、回して明るさを変え、もう一度押して項目選択に戻ります。`OK` で確定します。      |
+| 画面が消えるまでの時間を変える   | `Screen Timeout` を開き、スライダーで時間を調整して `OK` を押します。                                                                                            |
+| キーボードの照明を点灯・消灯する | `Screen Brightness` 内の `Keyboard Backlight` を切り替えて `OK` を押します。通常の操作中は `SYM` を押してから Enter を押しても切り替えられます。                 |
+
+### チャットの閲覧と送信
+
+| 開きたい画面                       | 左メニューと右ペインの操作                                                                                                     |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| チャンネルのチャット               | 左のグループ画面を開き、右ペインでチャンネル名を選んで短く押します。災危通報を読む場合は `QZSS-DCR` を選びます。               |
+| 以前の会話                         | 左のメッセージ画面を開き、右ペインの会話一覧からチャンネルまたは相手を選びます。                                               |
+| 特定の端末へのダイレクトメッセージ | 左のノード画面を開き、右ペインでメッセージを送れる相手を選んでロータリーを長押しします。短押しではノードの詳細を展開できます。 |
+
+1. 宛先やチャンネル名を画面上部で確認します。
+2. `Enter Text ...` の入力欄にフォーカスを合わせ、物理キーボードで本文を入力します。Backspace で手前の文字を消せます。
+3. Enter で送信します。日本語変換中の Enter は変換の確定に使います。`QZSS-DCR` は MUI で閲覧専用です。
+
+本文の途中で改行するには、英数字入力でスペースを入れてから Enter を押します。
+
+#### 日本語を入力する
+
+このフォークはチャットに 14 ドットの日本語フォントを使い、物理キーボードからローマ字入力とかな漢字変換ができます。
+
+1. メッセージ入力欄にフォーカスを合わせ、`SYM` を押してからスペースを押します。同じ操作で英数字入力に戻れます。
+2. `konnichiha` のようにローマ字を入力します。変換したいときはスペースを押し、候補が複数あればスペースで切り替えます。
+3. Enter で候補を確定します。続けて入力する場合は、次の語を入力して同様に確定します。
+4. 本文を確認し、確定待ちの文字がなくなった状態で Enter を押して送信します。
+
+### 地図を操作する
+
+1. 左メニューの地図を選び、ロータリーを短く押して右ペインに入ります。
+2. 物理キーで地図を移動・拡大縮小できます。ロータリーで画面上の矢印や拡大・縮小ボタンを選び、押して操作することもできます。
+3. 地図のスタイルやタイルの明るさ・コントラストを変えるには、左メニューに戻って地図アイコンを長押しします。
+
+| キー                  | 動作                    |
+| --------------------- | ----------------------- |
+| `W` / `A` / `S` / `D` | 上 / 左 / 下 / 右へ移動 |
+| `E` / `Q`             | 拡大 / 縮小             |
+
+自分の位置に地図を追従させたいときは、測位後に地図上の GPS ボタンを切り替えます。地図を自由に動かすときは追従をオフにします。
+
+背景地図をオフラインで表示するには、microSD カードに地図タイルを用意します。複数スタイル用のタイルは `/maps/<スタイル名>/` 以下のフォルダー構成を保って配置します。地図が空白なら、ホーム画面の SD カードアイコンでカードの認識を確認し、地図を縮小して収録範囲が表示されるか確かめます。 [Meshtastic UI の地図と SD カード](https://meshtastic.org/docs/configuration/device-uis/meshtasticui/#map)
+
+### スマートフォンで設定する
+
+1. 左メニューの歯車から `Settings` → `Reboot / Shutdown` を開きます。
+2. Bluetooth アイコンを選ぶと端末が再起動し、`Programming mode` とペアリング用の 6 桁の PIN が表示されます。
+3. スマートフォンの Meshtastic アプリで端末を選び、必要に応じて表示された PIN を入力します。アプリ側で無線や位置情報などの設定を確認・変更できます。
+4. 本体画面に戻るときは、`Programming mode` 画面で選択されている Bluetooth ボタンをロータリーで長押しします。Bluetooth を無効にして再起動し、MUI に戻ります。
+
+## QZSS（みちびき）の災危通報
+
+みちびきは L1S 信号で、地震や津波、避難情報などの災害・危機管理通報を配信しています。このファームウェアは災危通報（DCR / MT43）とその拡張メッセージ（DCX / MT44）を受信し、通報の種類に応じて対象地域や発表時刻などを日本語で表示します。 [内閣府「災害・危機管理通報サービス」](https://qzss.go.jp/overview/services/sv08_dc-report.html)
+
+### 衛星から受信する
+
+衛星からの受信には、L1S に対応する u-blox M10 GNSS 受信機が必要です。Pager は M10 を内蔵しており、T-Deck では対応受信機を用意します。 [LILYGO の Pager 仕様](https://wiki.lilygo.cc/products/t-lora-series/t-lora-pager/)
+
+1. 端末の位置情報設定で GPS モードを `Enabled` にします。MUI のホーム画面では、GPS モジュールなしの設定になっている端末の GPS アイコンを長押しすると、GPS を有効にして再起動できます。 [Meshtastic の位置情報設定](https://meshtastic.org/docs/configuration/radio/position/)
+2. **QZSS 設定を開きます。** Pager の場合は、左メニューでホームを開き、右ペインに移動して GPS アイコンを選び、ロータリーを短く押します。歯車の `Settings` タブから `QZSS:` で始まるボタンを選ぶ方法もあります。たとえば `QZSS: On/Off` の左側は L1S 受信、右側は LoRa 転送の状態です。従来の画面メニューでは、GPS 画面の `GPS Action` から `QZSS` を開きます。
+3. **`L1S Reception` をオンにします。** 初期値はオンです。本体とアプリで読むだけの場合は、`LoRa Forwarding` をオフにして使えます。変更は切り替え時に適用されます。`Back` で設定を閉じてください。
+4. ホーム画面で `M10:OK` を確認し、空が開けた場所で受信を待ちます。GPS モードと L1S 受信が有効な間は、位置情報の更新間隔が空いても L1S の受信を続けます。
+5. **通報を読みます。** Pager では左メニューのグループ画面から `QZSS-DCR` を開きます。接続した Meshtastic アプリでも同名のチャットを確認できます。
+
+衛星から直接受信した通報の送信元は、通常 `Michibiki`（短縮名 `QZSS`）です。長い通報は `(1/3)`、`(2/3)` のように分割して表示するので、番号順に読んでください。同じ通報の繰り返し受信による再表示や再通知は抑制されます。
+
+`QZSS-DCR` は、空き枠があれば自動で作られます。チャンネルが見当たらず、すべての枠を使用中の場合は、必要な設定を控えて空き枠を用意し、端末を再起動して確認します。
+
+Pager で音や振動でも通報を確認したい場合は、歯車の `Settings` タブで `Message Alert Buzzer` を開きます。音を使うときは `Message Alert` をオンにして `Ringtone` を選び、振動を使うときは `Vibration` をオンにします。`OK` で設定を保存します。音が鳴らない場合は、本体がミュート中か、ブザー設定がダイレクトメッセージ専用になっていないかを確認します。
+
+### 受信状態を確認する
+
+Pager ではホーム画面の GPS 情報の下に、受信機、衛星数、直近の L1S 受信状態が並びます。
+
+| 表示例              | 意味                                                                                                        |
+| ------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `M10:OK`            | u-blox M10 を検出済みです。                                                                                 |
+| `M10:NONE`          | M10 を検出していません。GPS モードを確認し、必要なら [M10 の再検出](#m10-を検出できないとき)を行います。    |
+| `QZSS:WAIT`         | 受信機から新しい衛星情報が届くのを待っています。                                                            |
+| `QZSS:0` / `QZSS:3` | 受信機が報告した QZSS 衛星の数です。例では 0 機 / 3 機です。                                                |
+| `DCR:OFF`           | `L1S Reception` がオフです。                                                                                |
+| `DCR:WAIT`          | 直近に有効な L1S 信号を受信していません。                                                                   |
+| `DCR:RX Q1 2s`      | 2 秒前に衛星 Q1 から有効な L1S 信号を受信しました。通報が配信されたときは `QZSS-DCR` に本文が表示されます。 |
+
+`M10:OK` で `QZSS:0` や `DCR:WAIT` が続くときは、`L1S Reception` がオンかを確認し、空が開けた場所で受信を待ちます。`DCR:RX` が表示されてもチャットが空の場合は、通報が配信されていないか、すでに表示済みの通報を再受信した可能性があります。
+
+### LoRa で近くの端末に届ける
+
+**受信と転送を行う端末**
+
+1. [衛星から受信する手順](#衛星から受信する)に従い、`L1S Reception` をオンにします。
+2. 同じ QZSS 設定で `LoRa Forwarding` をオンにします。初期値はオフです。
+3. 衛星から通報を受信すると、本文を `QZSS-DCR` のテキストとして送信します。転送はホップ数 0 で、送信元から LoRa が直接届く範囲が対象です。
+
+**LoRa で受け取る端末**
+
+1. 送信側と LoRa の地域、モデムプリセット、周波数スロットを合わせます。カスタム設定を使用している場合は、モデムの各設定と実際の周波数も合わせます。 [Meshtastic の LoRa 設定](https://meshtastic.org/docs/configuration/radio/lora/)
+2. 受信側のチャンネルに同じ名前と共有鍵（PSK）で `QZSS-DCR` を設定します。このフォークが自動作成するチャンネルの共有鍵は空で、その設定では転送内容が暗号化されません。
+3. 送信端末の LoRa が直接届く範囲で、`QZSS-DCR` のチャットを開いて待ちます。LoRa で受け取るだけなら M10 は不要です。長い通報は複数のメッセージに分かれます。
+
+通報が受信側に出ない場合は、送信側のホーム画面と `QZSS-DCR` を見て衛星の通報を受信できているか確認します。次に、送信側で受信と転送が両方オンになっているか、受信側の周波数とチャンネル設定が一致しているかを順に確認します。
+
+### M10 を検出できないとき
+
+`M10:NONE` が続く場合は GPS が有効か確認します。外付け受信機を使う端末では、受信機の接続も確認してください。Pager と T-Deck の MUI では、次の手順で受信機をリセットして探し直せます。
+
+1. `QZSS` を開き、`Reset M10` を選びます。M10 の設定と GNSS のバックアップデータの消去を確認する画面が開きます。
+2. 実行する場合は `Reset`、確認画面を閉じる場合は `Cancel` を選びます。
+3. `Searching M10 baud rates...` と表示されたら、ファームウェアが複数の通信速度を試しています。初回測位には通常より時間がかかることがあります。
+4. 結果を確認し、`Done` を押したあと、ホーム画面で `M10:OK` を確認します。
+
+| 結果                                 | 確認すること                                                                    |
+| ------------------------------------ | ------------------------------------------------------------------------------- |
+| `M10 reset complete at … baud`       | M10 の再検出に成功しました。ホーム画面で衛星情報と L1S の受信状態を確認します。 |
+| `GPS unavailable`                    | 端末の GPS モードと受信機の接続を確認します。                                   |
+| `M10 not found` / `M10 reset failed` | 端末に対応する M10 があるか、外付けの場合は電源と接続を確認します。             |
+
+## ビルドと書き込み
+
+Git と PlatformIO を用意し、このフォークの `dev-qzss-l1s` ブランチで機種に合った環境を選びます。公式 Web Flasher は公式リリース用です。このブランチの機能を使うには、このリポジトリからビルドしたファームウェアを書き込みます。 [Meshtastic 公式ビルド手順](https://meshtastic.org/docs/development/firmware/build/)
+
+| 機種                       | PlatformIO 環境   |
+| -------------------------- | ----------------- |
+| LILYGO T-LoRa Pager（MUI） | `tlora-pager-tft` |
+| LILYGO T-Deck（MUI）       | `t-deck-tft`      |
+| LILYGO T-Impulse Plus      | `t-impulse-plus`  |
+
+### Pager の MUI 版をビルドする
 
 ```sh
-pio run -e <environment>
+git clone --branch dev-qzss-l1s https://github.com/sake846/meshtastic-firmware.git
+cd meshtastic-firmware
+git submodule update --init
+pio run -e tlora-pager-tft
 ```
 
-For example, the LilyGo T-LoRa Pager environment is `tlora-pager`. Build environments and board definitions are under `variants/`.
+### USB で Pager に書き込む
 
-Available targets include ESP32, nRF52/nRF54, RP2040/RP2350, STM32WL, and native Linux/macOS builds. Feature availability depends on the hardware and build target.
+1. Pager をデータ通信対応の USB ケーブルで接続し、`pio device list` で Pager のポートを確認します。
+2. リポジトリのディレクトリで次のコマンドを実行します。`COM5` は Windows の例です。確認したポート名に置き換えてください。 [PlatformIO のアップロード手順](https://docs.platformio.org/en/latest/core/userguide/cmd_run.html#cmdoption-pio-run-upload-port)
 
-## Development
+   ```sh
+   pio run -e tlora-pager-tft -t upload --upload-port COM5
+   ```
 
-- `src/` contains the firmware, mesh networking, radio, GPS, and feature modules.
-- `variants/` contains board-specific definitions and PlatformIO environments.
-- `protobufs/` contains the protocol definitions used to generate message bindings.
-- `test/` contains native C++ unit-test suites.
+3. 書き込みが完了したら、Pager が起動して MUI が表示されることを確認します。初回設定画面が出たら、[初回設定と表示設定](#初回設定と表示設定)へ進みます。
 
-On Linux, run the native unit tests with:
+ポートが見つからない場合や接続に失敗する場合は、Pager の `BOOT` を押したまま `RESET` を押してダウンロードモードに入り、ポートを確認し直します。T-Deck や T-Impulse Plus は機種に対応する書き込み手順を参照してください。 [LILYGO の Pager 手順](https://wiki.lilygo.cc/products/t-lora-series/t-lora-pager/#faq) · [Meshtastic の書き込み手順](https://meshtastic.org/docs/getting-started/flashing-firmware/)
+
+### 開発者向け
+
+ファームウェア本体は `src/`、機種別のビルド設定は `variants/`、プロトコル定義は `protobufs/`、ネイティブテストは `test/` にあります。Linux では次のコマンドでテストを実行できます。
 
 ```sh
 ./bin/run-tests.sh
 ```
 
-For test setup, contribution guidance, and hardware workflows, see [CONTRIBUTING.md](CONTRIBUTING.md) and the [Meshtastic documentation](https://meshtastic.org/docs/).
+開発環境やコントリビュートについては、[CONTRIBUTING.md](CONTRIBUTING.md) と [Meshtastic 公式ドキュメント](https://meshtastic.org/docs/)を参照してください。

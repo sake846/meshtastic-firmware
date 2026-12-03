@@ -70,7 +70,6 @@ bool ascending = true;
 #define EXT_NOTIFICATION_MODULE_OUTPUT_MS 1000
 
 #define EXT_NOTIFICATION_FAST_THREAD_MS 25
-#define EXT_NOTIFICATION_I2S_THREAD_MS 5
 
 #define ASCII_BELL 0x07
 
@@ -138,7 +137,6 @@ int32_t ExternalNotificationModule::runOnce()
         uint32_t delay = EXT_NOTIFICATION_MODULE_OUTPUT_MS;
         bool isRtttlPlaying = rtttl::isPlaying();
 #ifdef HAS_I2S
-        // audioThread->isPlaying() also handles actually playing the RTTTL, needs to be called in loop
         const bool isI2sPlaying = audioThread->isPlaying();
         isRtttlPlaying = isRtttlPlaying || isI2sPlaying;
 #endif
@@ -163,8 +161,10 @@ int32_t ExternalNotificationModule::runOnce()
             if (Throttle::hasElapsed(externalTurnedOn[0], delay)) {
                 setExternalState(0, !getExternal(0));
             }
-            if (Throttle::hasElapsed(externalTurnedOn[1], delay)) {
-                setExternalState(1, !getExternal(1));
+            if (vibrationArmed && Throttle::hasElapsed(externalTurnedOn[1], delay)) {
+                vibrationArmed = !nagWindowExpired && (moduleConfig.external_notification.alert_message_vibra ||
+                                                       moduleConfig.external_notification.alert_bell_vibra);
+                setExternalState(1, vibrationArmed && !getExternal(1));
             }
             // Only toggle buzzer output if not using PWM mode (to avoid conflict with RTTTL)
             if (!moduleConfig.external_notification.use_pwm && Throttle::hasElapsed(externalTurnedOn[2], delay)) {
@@ -195,25 +195,15 @@ int32_t ExternalNotificationModule::runOnce()
             // we need fast updates for the color change
             delay = EXT_NOTIFICATION_FAST_THREAD_MS;
 #endif
-
-#ifdef HAS_DRV2605
-            // Only trigger DRV2605 if vibration alerts are enabled
-            if (moduleConfig.external_notification.alert_message_vibra || moduleConfig.external_notification.alert_bell_vibra) {
-                drv.go();
-            }
-#endif
         }
 
         // Play RTTTL over i2s audio interface if enabled as buzzer
 #if defined(HAS_I2S) && !MESHTASTIC_EXCLUDE_RTTTL
         if (moduleConfig.external_notification.use_i2s_as_buzzer) {
-            if (isI2sPlaying) {
-                // Continue playing
-            } else if (isNagging && !Throttle::deadlinePassed(nagCycleCutoff)) {
+            if (!isI2sPlaying && !nagWindowExpired) {
                 audioThread->beginRttl(rtttlConfig.ringtone, strlen_P(rtttlConfig.ringtone));
             }
-            // Keep the producer ahead of the 8 x 128-sample I2S DMA queue.
-            delay = EXT_NOTIFICATION_I2S_THREAD_MS;
+            delay = EXT_NOTIFICATION_FAST_THREAD_MS;
         }
 #endif
 #if defined(HAS_I2S_SPEAKER_NRF52) && !MESHTASTIC_EXCLUDE_RTTTL
@@ -270,6 +260,9 @@ bool ExternalNotificationModule::wantPacket(const meshtastic_MeshPacket *p)
  */
 void ExternalNotificationModule::setExternalState(uint8_t index, bool on)
 {
+#ifdef HAS_DRV2605
+    const bool wasOn = externalCurrentState[index];
+#endif
     externalCurrentState[index] = on;
     externalTurnedOn[index] = millis();
 
@@ -283,6 +276,15 @@ void ExternalNotificationModule::setExternalState(uint8_t index, bool on)
 #else
         if (moduleConfig.external_notification.output_vibra)
             digitalWrite(moduleConfig.external_notification.output_vibra, on);
+#endif
+#ifdef HAS_DRV2605
+        if (on) {
+            drv.setWaveform(0, 16);
+            drv.setWaveform(1, 0);
+            drv.go();
+        } else if (wasOn) {
+            drv.stop();
+        }
 #endif
         break;
     case 2:
@@ -313,23 +315,6 @@ void ExternalNotificationModule::setExternalState(uint8_t index, bool on)
     }
     if (ambientLightingThread) {
         ambientLightingThread->setLighting(moduleConfig.ambient_lighting.current, red, green, blue);
-    }
-#endif
-
-#ifdef HAS_DRV2605
-    // Only trigger DRV2605 when setting vibration motor
-    bool shouldTriggerDRV = false;
-    if (on) {
-        if (index == 1 &&
-            (moduleConfig.external_notification.alert_message_vibra || moduleConfig.external_notification.alert_bell_vibra)) {
-            shouldTriggerDRV = true;
-        }
-    }
-
-    if (shouldTriggerDRV) {
-        drv.go();
-    } else if (!on && index == 1) {
-        drv.stop();
     }
 #endif
 }
@@ -364,14 +349,12 @@ void ExternalNotificationModule::stopNow()
         externalTurnedOn[i] = 0;
     }
     setIntervalFromNow(0);
-#ifdef HAS_DRV2605
-    drv.stop();
-#endif
 
     // Prevent the state machine from immediately re-triggering outputs after a manual stop.
     // Clearing isNagging disarms the cycle; nagCycleCutoff is never read without it.
     isNagging = false;
     buzzerShouldAlert = false;
+    vibrationArmed = false;
 
 #ifdef HAS_I2S
     // GPIO0 is used as mclk for I2S audio and set to OUTPUT by the sound library
@@ -572,17 +555,7 @@ void ExternalNotificationModule::triggerBuzzerOutput()
 
 void ExternalNotificationModule::triggerVibraOutput()
 {
-#ifdef HAS_DRV2605
-    drv.setWaveform(0, 16);
-    drv.setWaveform(1, 0);
-    drv.setWaveform(2, 16);
-    drv.setWaveform(3, 0);
-    drv.setWaveform(4, 16);
-    drv.setWaveform(5, 0);
-    drv.setWaveform(6, 16);
-    drv.setWaveform(7, 0);
-    drv.go();
-#endif
+    vibrationArmed = true;
     setExternalState(1, true);
 }
 
