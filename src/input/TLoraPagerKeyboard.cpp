@@ -148,6 +148,16 @@ void TLoraPagerKeyboard::setBacklight(bool on)
     writeKeyboardBacklight(on ? keyboardBacklightBrightness.load() : 0);
 }
 
+bool TLoraPagerKeyboard::isBacklightEnabled() const
+{
+    return pagerKeyboardBacklightIsEnabled();
+}
+
+void TLoraPagerKeyboard::setBacklightEnabled(bool on)
+{
+    pagerKeyboardBacklightSetEnabled(on);
+}
+
 void TLoraPagerKeyboard::pressed(uint8_t key)
 {
     if (state == Init || state == Busy) {

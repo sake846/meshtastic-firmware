@@ -691,3 +691,19 @@ void KbI2cBase::toggleBacklight(bool on)
     TCAKeyboard->setBacklight(on);
 #endif
 }
+
+bool KbI2cBase::isKeyboardBacklightEnabled() const
+{
+#if defined(T_LORA_PAGER)
+    return TCAKeyboard->isBacklightEnabled();
+#else
+    return false;
+#endif
+}
+
+void KbI2cBase::setKeyboardBacklightEnabled(bool on)
+{
+#if defined(T_LORA_PAGER)
+    TCAKeyboard->setBacklightEnabled(on);
+#endif
+}

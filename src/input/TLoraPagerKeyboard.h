@@ -10,6 +10,8 @@ class TLoraPagerKeyboard : public TCA8418KeyboardBase
     void reset(void);
     void trigger(void) override;
     void setBacklight(bool on) override;
+    bool isBacklightEnabled() const override;
+    void setBacklightEnabled(bool on) override;
     virtual ~TLoraPagerKeyboard() {}
 
   protected:
