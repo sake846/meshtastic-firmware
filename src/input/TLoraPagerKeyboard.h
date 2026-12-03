@@ -1,5 +1,8 @@
 #include "TCA8418KeyboardBase.h"
 
+bool pagerKeyboardBacklightIsEnabled();
+void pagerKeyboardBacklightSetEnabled(bool enabled);
+
 class TLoraPagerKeyboard : public TCA8418KeyboardBase
 {
   public:
@@ -26,5 +29,4 @@ class TLoraPagerKeyboard : public TCA8418KeyboardBase
     uint32_t last_tap;
     uint8_t char_idx;
     int32_t tap_interval;
-    uint32_t brightness = 0;
 };

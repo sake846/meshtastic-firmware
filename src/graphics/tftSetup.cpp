@@ -8,6 +8,20 @@
 #include "comms/PacketServer.h"
 #include "graphics/DeviceScreen.h"
 #include "graphics/driver/DisplayDriverConfig.h"
+#if defined(T_LORA_PAGER)
+#include "graphics/driver/DisplayDriver.h"
+#include "input/TLoraPagerKeyboard.h"
+
+static bool isPagerKeyboardBacklightEnabled()
+{
+    return pagerKeyboardBacklightIsEnabled();
+}
+
+static void setPagerKeyboardBacklightEnabled(bool enabled)
+{
+    pagerKeyboardBacklightSetEnabled(enabled);
+}
+#endif
 #if HAS_MUI_MIRROR
 #include "NodeDB.h"
 #include "graphics/DisplayMirror.h"
@@ -916,6 +930,10 @@ void tftSetup(void)
 #endif
 
     if (deviceScreen) {
+#if defined(T_LORA_PAGER)
+        if (auto *displayDriver = deviceScreen->getDisplayDriver())
+            displayDriver->setKeyboardBacklightCallbacks(isPagerKeyboardBacklightEnabled, setPagerKeyboardBacklightEnabled);
+#endif
 #if HAS_MUI_MIRROR
         // LVGL is up and the UI task has not started, which DisplayMirror::start needs
         DisplayMirror::start(deviceScreen->getDisplayDriver());
