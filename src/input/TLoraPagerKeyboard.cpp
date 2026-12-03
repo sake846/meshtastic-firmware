@@ -1,7 +1,9 @@
 #if defined(T_LORA_PAGER)
 
 #include "TLoraPagerKeyboard.h"
+#include "UptimeClock.h"
 #include "main.h"
+#include "mesh/Throttle.h"
 
 #include <atomic>
 
@@ -21,9 +23,8 @@
 #define _TCA8418_ROWS 4
 #define _TCA8418_NUM_KEYS 31
 
-#define _TCA8418_MULTI_TAP_THRESHOLD 1500
-
-namespace {
+namespace
+{
 std::atomic<uint8_t> keyboardBacklightBrightness{0};
 bool keyboardBacklightPwmAttached = false;
 
@@ -74,10 +75,7 @@ constexpr uint8_t modifierRightShiftKey = 29 - 1; // keynum -1
 constexpr uint8_t modifierRightShift = 0b0001;
 constexpr uint8_t modifierSymKey = 21 - 1;
 constexpr uint8_t modifierSym = 0b0010;
-
-// Num chars per key, Modulus for rotating through characters
-static uint8_t TLoraPagerTapMod[_TCA8418_NUM_KEYS] = {3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3,
-                                                      3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3, 3};
+constexpr uint32_t MODIFIER_TIMEOUT_MS = 1500;
 
 static unsigned char TLoraPagerTapMap[_TCA8418_NUM_KEYS][3] = {{'q', 'Q', '1'},
                                                                {'w', 'W', '2'},
@@ -111,9 +109,7 @@ static unsigned char TLoraPagerTapMap[_TCA8418_NUM_KEYS][3] = {{'q', 'Q', '1'},
                                                                {Key::BSP, 0x00, Key::ESC},
                                                                {' ', 0x00, Key::BL_TOGGLE}};
 
-TLoraPagerKeyboard::TLoraPagerKeyboard()
-    : TCA8418KeyboardBase(_TCA8418_ROWS, _TCA8418_COLS), modifierFlag(0), last_modifier_time(0), last_key(UINT8_MAX),
-      next_key(UINT8_MAX), last_tap(0L), char_idx(0), tap_interval(0)
+TLoraPagerKeyboard::TLoraPagerKeyboard() : TCA8418KeyboardBase(_TCA8418_ROWS, _TCA8418_COLS)
 {
     reset();
 }
@@ -121,24 +117,21 @@ TLoraPagerKeyboard::TLoraPagerKeyboard()
 void TLoraPagerKeyboard::reset(void)
 {
     TCA8418KeyboardBase::reset();
+    modifierFlag = 0;
+    enableInterrupts();
     setBacklight(false);
 }
 
-// handle multi-key presses (shift and alt)
 void TLoraPagerKeyboard::trigger()
 {
-    uint8_t count = keyCount();
-    if (count == 0)
-        return;
+    const uint8_t count = keyCount();
     for (uint8_t i = 0; i < count; ++i) {
-        uint8_t k = readRegister(TCA8418_REG_KEY_EVENT_A + i);
-        uint8_t key = k & 0x7F;
-        if (k & 0x80) {
-            pressed(key);
-        } else {
-            released();
-            state = Idle;
-        }
+        // KEY_EVENT_A pops the oldest event and shifts the FIFO.
+        const uint8_t event = readRegister(TCA8418_REG_KEY_EVENT_A);
+        if (event == 0)
+            break;
+        if (event & 0x80)
+            pressed(event & 0x7F);
     }
 }
 
@@ -159,75 +152,33 @@ void TLoraPagerKeyboard::setBacklightEnabled(bool on)
 
 void TLoraPagerKeyboard::pressed(uint8_t key)
 {
-    if (state == Init || state == Busy) {
+    if (state == Init || key == 0 || key > _TCA8418_NUM_KEYS)
         return;
-    }
+
     if (config.device.buzzer_mode == meshtastic_Config_DeviceConfig_BuzzerMode_ALL_ENABLED ||
         config.device.buzzer_mode == meshtastic_Config_DeviceConfig_BuzzerMode_SYSTEM_ONLY) {
         hapticFeedback();
     }
 
-    if (modifierFlag && (millis() - last_modifier_time > _TCA8418_MULTI_TAP_THRESHOLD)) {
+    if (modifierFlag && Throttle::hasElapsed(lastModifierMs, MODIFIER_TIMEOUT_MS))
         modifierFlag = 0;
-    }
 
-    int row = (key - 1) / 10;
-    int col = (key - 1) % 10;
-
-    if (row >= _TCA8418_ROWS || col >= _TCA8418_COLS) {
-        return; // Invalid key
-    }
-
-    next_key = row * _TCA8418_COLS + col;
-    state = Held;
-
-    uint32_t now = millis();
-    tap_interval = now - last_tap;
-
-    updateModifierFlag(next_key);
-    if (isModifierKey(next_key)) {
-        last_modifier_time = now;
-    }
-
-    if (tap_interval < 0) {
-        last_tap = 0;
-        state = Busy;
+    const uint8_t keyIndex = key - 1;
+    if (keyIndex == modifierRightShiftKey || keyIndex == modifierSymKey) {
+        modifierFlag ^= keyIndex == modifierRightShiftKey ? modifierRightShift : modifierSym;
+        lastModifierMs = Time::getMillis();
         return;
     }
 
-    if (next_key != last_key || tap_interval > _TCA8418_MULTI_TAP_THRESHOLD) {
-        char_idx = 0;
-    } else {
-        char_idx += 1;
-    }
-
-    last_key = next_key;
-    last_tap = now;
-}
-
-void TLoraPagerKeyboard::released()
-{
-    if (state != Held) {
-        return;
-    }
-
-    if (last_key >= _TCA8418_NUM_KEYS) {
-        last_key = UINT8_MAX;
-        state = Idle;
-        return;
-    }
-
-    uint32_t now = millis();
-    last_tap = now;
-
-    if (TLoraPagerTapMap[last_key][modifierFlag % TLoraPagerTapMod[last_key]] == Key::BL_TOGGLE) {
+    const uint8_t column = (modifierFlag & modifierSym) ? 2 : ((modifierFlag & modifierRightShift) ? 1 : 0);
+    const auto character = TLoraPagerTapMap[keyIndex][column];
+    modifierFlag = 0;
+    if (character == Key::BL_TOGGLE) {
         toggleBacklight();
         return;
     }
 
-    queueEvent(TLoraPagerTapMap[last_key][modifierFlag % TLoraPagerTapMod[last_key]]);
-    if (isModifierKey(last_key) == false)
-        modifierFlag = 0;
+    queueEvent(character);
 }
 
 void TLoraPagerKeyboard::hapticFeedback()
@@ -255,20 +206,6 @@ void TLoraPagerKeyboard::toggleBacklight(bool off)
     LOG_DEBUG("Toggle backlight: %d", keyboardBacklightBrightness.load());
 
     setBacklight(true);
-}
-
-void TLoraPagerKeyboard::updateModifierFlag(uint8_t key)
-{
-    if (key == modifierRightShiftKey) {
-        modifierFlag ^= modifierRightShift;
-    } else if (key == modifierSymKey) {
-        modifierFlag ^= modifierSym;
-    }
-}
-
-bool TLoraPagerKeyboard::isModifierKey(uint8_t key)
-{
-    return (key == modifierRightShiftKey || key == modifierSymKey);
 }
 
 #endif

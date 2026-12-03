@@ -378,8 +378,10 @@ void updateQzssSettingsLabel()
 #if defined(T_DECK) || defined(T_LORA_PAGER)
 void closeRescanPopup()
 {
-    if (rescanPopup)
+    if (rescanPopup && !lv_obj_has_flag(rescanPopup, LV_OBJ_FLAG_HIDDEN)) {
+        lv_obj_add_flag(rescanPopup, LV_OBJ_FLAG_HIDDEN);
         lv_obj_delete_async(rescanPopup);
+    }
 }
 
 void closeRescanPopupOnEscape(lv_event_t *event)
@@ -479,15 +481,21 @@ void showRescanPopup(const char *text, bool searching)
     ensureRescanPopup();
 
     lv_label_set_text(rescanPopupLabel, text);
-    if (searching) {
-        deleteRescanPopupButton(rescanPopupConfirm);
-        deleteRescanPopupButton(rescanPopupCancel);
-        addRescanPopupButton("Close");
-    } else {
-        deleteRescanPopupButton(rescanPopupConfirm);
-        deleteRescanPopupButton(rescanPopupCancel);
-        addRescanPopupButton("Done");
-    }
+    deleteRescanPopupButton(rescanPopupConfirm);
+    deleteRescanPopupButton(rescanPopupCancel);
+    addRescanPopupButton(searching ? "Close" : "Done");
+}
+
+void updateRescanButton()
+{
+    if (!qzssRescanButton)
+        return;
+
+    if (rescanInProgress)
+        lv_obj_add_state(qzssRescanButton, LV_STATE_DISABLED);
+    else
+        lv_obj_clear_state(qzssRescanButton, LV_STATE_DISABLED);
+    lv_label_set_text(qzssRescanButtonLabel, rescanInProgress ? "Searching M10..." : "Reset M10");
 }
 
 void updateRescanStatus()
@@ -500,10 +508,9 @@ void updateRescanStatus()
         return;
 
     rescanInProgress = false;
-    if (qzssRescanButton)
-        lv_obj_clear_state(qzssRescanButton, LV_STATE_DISABLED);
-    if (qzssRescanButtonLabel)
-        lv_label_set_text(qzssRescanButtonLabel, "Reset M10");
+    updateRescanButton();
+    if (!rescanPopup || lv_obj_has_flag(rescanPopup, LV_OBJ_FLAG_HIDDEN))
+        return;
 
     if (status == GPS::M10ResetStatus::Complete) {
         showRescanPopup("", false);
@@ -521,22 +528,16 @@ void updateRescanStatus()
 
 void requestM10ResetFromSettings()
 {
-    if (gps && gps->requestM10Reset()) {
+    const bool requested = gps && gps->requestM10Reset();
+    const auto status = gps ? gps->getM10ResetStatus() : GPS::M10ResetStatus::Unavailable;
+    if (requested || status == GPS::M10ResetStatus::Requested || status == GPS::M10ResetStatus::Running) {
         rescanInProgress = true;
-        lv_obj_add_state(qzssRescanButton, LV_STATE_DISABLED);
-        lv_label_set_text(qzssRescanButtonLabel, "Searching M10...");
+        updateRescanButton();
         showRescanPopup("Searching M10 baud rates...", true);
         return;
     }
 
-    if (gps && (gps->getM10ResetStatus() == GPS::M10ResetStatus::Requested ||
-                gps->getM10ResetStatus() == GPS::M10ResetStatus::Running)) {
-        rescanInProgress = true;
-        showRescanPopup("Searching M10 baud rates...", true);
-        return;
-    }
-
-    const bool unavailable = !gps || gps->getM10ResetStatus() == GPS::M10ResetStatus::Unavailable;
+    const bool unavailable = status == GPS::M10ResetStatus::Unavailable;
     showRescanPopup(unavailable ? "GPS unavailable" : "M10 reset unavailable", false);
 }
 
@@ -653,7 +654,7 @@ void openQzssSettings(lv_event_t *event)
     lv_obj_set_size(qzssRescanButton, LV_SIZE_CONTENT, 28);
     lv_obj_align(qzssRescanButton, LV_ALIGN_BOTTOM_MID, 0, -35);
     qzssRescanButtonLabel = lv_label_create(qzssRescanButton);
-    lv_label_set_text(qzssRescanButtonLabel, "Reset M10");
+    updateRescanButton();
     lv_obj_center(qzssRescanButtonLabel);
     lv_group_add_obj(qzssGroup, qzssRescanButton);
     lv_obj_add_event_cb(

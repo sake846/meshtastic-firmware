@@ -277,7 +277,7 @@ int32_t KbI2cBase::runOnce()
         break;
     }
     case 0x84: { // Adafruit TCA8418
-#if defined(T_DECK_PRO) && defined(MESHTASTIC_INCLUDE_INKHUD)
+#if defined(T_LORA_PAGER) || (defined(T_DECK_PRO) && defined(MESHTASTIC_INCLUDE_INKHUD))
         if (::digitalRead(KB_INT) == HIGH && !TCAKeyboard->hasEvent())
             break;
 #endif
@@ -681,6 +681,10 @@ int32_t KbI2cBase::runOnce()
 #elif defined(MESHTASTIC_INCLUDE_INKHUD)
     return 100; // CardKB hands out one key per read, so 300 ms makes typing crawl
 #else
+#if defined(T_LORA_PAGER)
+    if (kb_model == 0x84)
+        return 20;
+#endif
     return 300;
 #endif
 }
