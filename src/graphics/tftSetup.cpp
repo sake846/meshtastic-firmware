@@ -837,6 +837,18 @@ void tft_task_handler(void *param = nullptr)
     }
 }
 
+void startTftTask()
+{
+    if (!deviceScreen)
+        return;
+
+#if defined(ARCH_ESP32)
+    xTaskCreatePinnedToCore(tft_task_handler, "tft", TFT_TASK_STACK_SIZE, NULL, 1, NULL, 0);
+#elif defined(ARCH_PORTDUINO)
+    std::thread *tft_task = new std::thread([] { tft_task_handler(); });
+#endif
+}
+
 void tftSetup(void)
 {
 #ifdef SENSECAP_INDICATOR
@@ -935,8 +947,11 @@ void tftSetup(void)
 
     if (deviceScreen) {
 #if defined(T_LORA_PAGER)
-        if (auto *displayDriver = deviceScreen->getDisplayDriver())
+        if (auto *displayDriver = deviceScreen->getDisplayDriver()) {
             displayDriver->setKeyboardBacklightCallbacks(isPagerKeyboardBacklightEnabled, setPagerKeyboardBacklightEnabled);
+            // Show the boot screen without starting input polling.
+            lv_refr_now(displayDriver->getDisplay());
+        }
 #endif
 #if HAS_MUI_MIRROR
         // LVGL is up and the UI task has not started, which DisplayMirror::start needs
@@ -960,11 +975,11 @@ void tftSetup(void)
         }
         tftSleepObserver->observe(&notifyLightSleep);
         endSleepObserver->observe(&notifyLightSleepEnd);
-        xTaskCreatePinnedToCore(tft_task_handler, "tft", TFT_TASK_STACK_SIZE, NULL, 1, NULL, 0);
-#elif defined(ARCH_PORTDUINO)
-        std::thread *tft_task = new std::thread([] { tft_task_handler(); });
 #endif
     }
+#if !defined(T_LORA_PAGER)
+    startTftTask();
+#endif
 }
 
 #endif

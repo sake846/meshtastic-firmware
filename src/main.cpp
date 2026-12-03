@@ -192,6 +192,9 @@ PCA95X5_CLS io;
 
 #if HAS_TFT
 extern void tftSetup(void);
+#if defined(T_LORA_PAGER)
+extern void startTftTask();
+#endif
 #endif
 
 #ifdef HAS_UDP_MULTICAST
@@ -1220,6 +1223,11 @@ void setup()
         LOG_DEBUG("Tracker/Sensor: Skip start melody");
     else
         playStartMelody();
+
+#if HAS_TFT && defined(T_LORA_PAGER)
+    // The MUI keyboard shares the I2C receive buffer with the BHI260AP during initialization.
+    startTftTask();
+#endif
 
 #if !MESHTASTIC_EXCLUDE_MQTT
     mqttInit();
