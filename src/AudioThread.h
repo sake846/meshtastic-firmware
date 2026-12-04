@@ -12,6 +12,12 @@
 #include <AudioGeneratorRTTTL.h>
 #include <AudioOutputI2S.h>
 #include <ESP8266SAM.h>
+#include "mesh/generated/meshtastic/rtttl.pb.h"
+#include <cstring>
+
+#if !MESHTASTIC_EXCLUDE_RTTTL && !MESHTASTIC_EXCLUDE_EXTERNALNOTIFICATION
+extern meshtastic_RTTTLConfig rtttlConfig;
+#endif
 
 // Variants can use AUDIO_AMP_ENABLE(on) to power the amplifier around playback.
 #ifdef USE_PCA95X5
@@ -25,6 +31,10 @@ extern PCA95X5_CLS io;
 
 #ifndef AUDIO_OUTPUT_GAIN
 #define AUDIO_OUTPUT_GAIN 0.2f
+#endif
+
+#ifndef AUDIO_MAX_RTTTL_GAIN
+#define AUDIO_MAX_RTTTL_GAIN 1.0f
 #endif
 
 class AudioThread
@@ -72,9 +82,6 @@ class AudioThread
         concurrency::LockGuard guard(&playbackLock);
         stopRttl();
         ampEnable(true);
-#ifdef AUDIO_AMP_SETTLE_MS
-        delay(AUDIO_AMP_SETTLE_MS);
-#endif
         if (audioOut.begin())
             playLeadIn();
         auto sam = std::unique_ptr<ESP8266SAM>(new ESP8266SAM);
@@ -111,12 +118,13 @@ class AudioThread
 
     bool startRttl(const void *data, uint32_t len)
     {
-        ampEnable(true);
+        const float gain = rtttlGain(data, len);
+        ampEnable(gain > 0.0f);
 #ifdef AUDIO_AMP_SETTLE_MS
         ampEnabledAt = Time::getMillis();
 #endif
         setCPUFast(true);
-        audioOut.SetGain(rtttlGain(data, len));
+        audioOut.SetGain(gain);
         rtttlFile = std::make_unique<AudioFileSourcePROGMEM>(data, len);
         i2sRtttl = std::make_unique<AudioGeneratorRTTTL>();
         i2sRtttl->SetRate(SAMPLE_RATE);
@@ -183,10 +191,8 @@ class AudioThread
 
     int onSleep(void *deepSleep) { return !deepSleep && isPlaying(); }
 
-    static float rtttlGain(const void *data, uint32_t len)
+    static bool parseRtttlVolume(const char *rtttl, uint32_t len, uint32_t &volume)
     {
-        const auto *rtttl = static_cast<const char *>(data);
-        uint32_t volume = 20;
         for (uint32_t i = 0; i + 3 < len && rtttl[i] != ':'; ++i) {
             if (rtttl[i] != '~' || rtttl[i + 1] != 'v' || rtttl[i + 2] != '=')
                 continue;
@@ -198,11 +204,35 @@ class AudioThread
                 if (parsed > 100)
                     parsed = 100;
             }
-            if (j > i + 3)
+            if (j > i + 3) {
                 volume = parsed;
+                return true;
+            }
             break;
         }
-        return volume / 100.0f;
+        return false;
+    }
+
+    static float rtttlGain(const void *data, uint32_t len)
+    {
+        const auto *rtttl = static_cast<const char *>(data);
+        if (len >= 7 && std::strncmp(rtttl, "Silent:", 7) == 0)
+            return 0.0f;
+
+        uint32_t volume = 50;
+        if (!parseRtttlVolume(rtttl, len, volume)) {
+#if !MESHTASTIC_EXCLUDE_RTTTL && !MESHTASTIC_EXCLUDE_EXTERNALNOTIFICATION
+            if (std::strncmp(rtttlConfig.ringtone, "Silent:", 7) == 0)
+                return 0.0f;
+            parseRtttlVolume(rtttlConfig.ringtone, strnlen(rtttlConfig.ringtone, sizeof(rtttlConfig.ringtone)), volume);
+#endif
+        }
+        if (volume == 0)
+            return 0.0f;
+
+        const float norm = static_cast<float>(volume) / 100.0f;
+        const float curved = AUDIO_MAX_RTTTL_GAIN * (0.15f * norm + 0.85f * norm * norm);
+        return (curved < (1.0f / 64.0f)) ? (1.0f / 64.0f) : curved;
     }
 
     static void ampEnable(bool on)

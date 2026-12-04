@@ -39,6 +39,9 @@ static constexpr uint8_t LOW_VOLTAGE_READINGS_BEFORE_SHUTDOWN = LOW_VOLTAGE_SHUT
 /// Advance the low-battery shutdown counter by one reading; true once the device should deep sleep.
 bool updateLowVoltageCounter(uint8_t &counter, bool hasBattery, bool hasUsb, uint16_t battMv, uint16_t cutoffMv);
 
+/// Estimate battery state of charge from a descending per-cell OCV table.
+int ocvVoltageToPercent(uint16_t packMv, const uint16_t *ocv, size_t count, uint8_t numCells);
+
 #if HAS_TELEMETRY && !MESHTASTIC_EXCLUDE_ENVIRONMENTAL_SENSOR
 #include "modules/Telemetry/Sensor/nullSensor.h"
 #if __has_include(<Adafruit_INA219.h>)
@@ -132,6 +135,8 @@ class Power : public concurrency::OSThread
     bool lipoChargerInit();
     /// Retry a fuel gauge that did not come up during setup
     void lipoChargerRetry();
+    /// Flush learned fuel-gauge state before low-battery shutdown if changed
+    void lipoChargerFlush();
     /// Setup a meshSolar battery sensor
     bool meshSolarInit();
     /// Setup a serial battery sensor

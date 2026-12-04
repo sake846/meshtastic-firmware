@@ -671,9 +671,13 @@ esp_sleep_wakeup_cause_t doLightSleep(uint64_t sleepMsec) // FIXME, use a more r
     // assert(res == ESP_OK);
 #ifdef ROTARY_PRESS
     gpio_wakeup_disable((gpio_num_t)ROTARY_PRESS);
+    gpio_intr_disable((gpio_num_t)ROTARY_PRESS);
 #endif
 #ifdef KB_INT
     gpio_wakeup_disable((gpio_num_t)KB_INT);
+#if !KB_INT_WAKE_ON_HIGH
+    gpio_intr_disable((gpio_num_t)KB_INT);
+#endif
 #endif
 #ifdef BOARD_PCA9535_INT
     gpio_wakeup_disable((gpio_num_t)BOARD_PCA9535_INT);
@@ -682,6 +686,7 @@ esp_sleep_wakeup_cause_t doLightSleep(uint64_t sleepMsec) // FIXME, use a more r
     // Disable wake-on-button interrupt. Re-attach normal button-interrupts
     if (espBtnPin2 != 0xFF) {
         gpio_wakeup_disable((gpio_num_t)espBtnPin2);
+        gpio_intr_disable((gpio_num_t)espBtnPin2);
         // The level type would outlive the sleep and storm once any pinMode() re-enables the pin's interrupt.
         gpio_set_intr_type((gpio_num_t)espBtnPin2, GPIO_INTR_DISABLE);
     }
@@ -700,6 +705,7 @@ esp_sleep_wakeup_cause_t doLightSleep(uint64_t sleepMsec) // FIXME, use a more r
 #endif
 #ifdef INPUTDRIVER_WAKE_BTN_PIN
     gpio_wakeup_disable((gpio_num_t)INPUTDRIVER_WAKE_BTN_PIN);
+    gpio_intr_disable((gpio_num_t)INPUTDRIVER_WAKE_BTN_PIN);
 #undef INPUTDRIVER_WAKE_BTN_PIN
 #endif
 #if defined(WAKE_ON_TOUCH)

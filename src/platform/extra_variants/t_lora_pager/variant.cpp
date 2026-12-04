@@ -23,6 +23,7 @@ void lateInitVariant()
     cfg.i2s.bits = BIT_LENGTH_16BITS;
     cfg.i2s.rate = RATE_44K;
     board.begin(cfg);
-    board.setVolume(75); // 75% volume
+    // Keep ES8311 output below the digital clipping range for RTTTL peaks.
+    board.setVolume(50);
 }
 #endif

@@ -1987,7 +1987,6 @@ int32_t GPS::runOnce()
         manualM10ResetIssued = false;
 #if defined(T_LORA_PAGER)
         resetPagerGpsReceiver();
-        manualM10ResetDone = true;
         manualM10ResetIssued = true;
 #endif
         hasGPS = false;
@@ -3226,7 +3225,9 @@ bool GPS::requestM10Reset()
     }
 
     m10ResetStatus.store(M10ResetStatus::Requested);
-    setInterval(1);
+    enabled = true;
+    setIntervalFromNow(0);
+    concurrency::mainDelay.interrupt();
     return true;
 }
 #endif

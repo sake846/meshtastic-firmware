@@ -42,6 +42,9 @@
 // PCF85063 RTC Module
 #define PCF85063_RTC 0x51
 
+// 32768Hz crystal is shown on the Pager schematic, but hardware startup is not confirmed.
+#define HAS_32768HZ 1
+
 // Rotary
 #define ROTARY_A (40)
 #define ROTARY_B (41)
@@ -64,6 +67,7 @@
 
 // audio codec ES8311
 #define HAS_I2S
+#define AUDIO_RTTTL_SAMPLE_RATE 44100
 #define DAC_I2S_BCK 11
 #define DAC_I2S_WS 18
 #define DAC_I2S_DOUT 45
@@ -76,12 +80,19 @@
 // battery charger BQ25896
 #define HAS_PPM 1
 #define XPOWERS_CHIP_BQ25896
+// Limit fast charge to about 0.5C for the 1500 mAh cell and pair low ITERM with 4208 mV VREG.
+#define BQ25896_CHARGE_TARGET_MV 4208
+#define BQ25896_CHARGE_CURRENT_MA 704
+#define BQ25896_TERM_CURRENT_MA 128
+#define LIPO_CHARGER_USE_OCV_PERCENT 1
 
 // battery quality management BQ27220
 #define HAS_BQ27220 1
 #define BQ27220_I2C_SDA SDA
 #define BQ27220_I2C_SCL SCL
 #define BQ27220_DESIGN_CAPACITY 1500
+#define BQ27220_USE_GAUGE_SOC 1
+#define BQ27220_TAPER_CURRENT_MA 180
 
 // NFC ST25R3916
 #define NFC_INT 5
@@ -97,6 +108,8 @@
 // AudioThread powers the amp on/off around playback via this (opt-in) hook.
 #define AUDIO_AMP_ENABLE(on) io.digitalWrite(EXPANDS_AMP_EN, (on) ? HIGH : LOW)
 #define AUDIO_AMP_SETTLE_MS 150 // NS4150B typical startup is 120 ms.
+// Send silent I2S frames while the ES8311 and speaker amplifier settle.
+#define AUDIO_TAKE_LEAD_IN_MS() 250U
 #define EXPANDS_LORA_EN (3)
 #define EXPANDS_GPS_EN (4)
 #define EXPANDS_NFC_EN (5)
