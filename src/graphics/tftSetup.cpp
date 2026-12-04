@@ -1017,7 +1017,7 @@ void pagerChatKey(lv_event_t *event)
     if (!indev || lv_indev_get_type(indev) != LV_INDEV_TYPE_ENCODER)
         return;
 
-    const uint32_t key = lv_indev_get_key(indev);
+    const uint32_t key = lv_event_get_key(event);
     if (key != LV_KEY_RIGHT && key != LV_KEY_LEFT)
         return;
 
