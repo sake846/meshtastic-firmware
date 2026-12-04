@@ -822,11 +822,89 @@ bool muiInjectInputEvent(uint32_t eventCode, uint32_t kbChar, uint32_t touchX, u
 } // namespace graphics
 #endif
 
+#if defined(T_LORA_PAGER) && defined(HAS_QZSS_DCR)
+namespace
+{
+void pagerSyncChatEncoderMode();
+
+lv_obj_tree_walk_res_t pagerRestoreMenuItemHeight(lv_obj_t *obj, void *)
+{
+    if (obj && lv_obj_check_type(obj, &lv_button_class))
+        lv_obj_set_height(obj, 30);
+    return LV_OBJ_TREE_WALK_NEXT;
+}
+
+void pagerCompactSettingsChildCreated(lv_event_t *event);
+
+lv_obj_tree_walk_res_t pagerCompactSettingsControls(lv_obj_t *obj, void *)
+{
+    if (!obj)
+        return LV_OBJ_TREE_WALK_NEXT;
+    if (lv_obj_check_type(obj, &lv_button_class) || lv_obj_check_type(obj, &lv_dropdown_class))
+        lv_obj_set_height(obj, 24);
+    else
+        lv_obj_add_event_cb(obj, pagerCompactSettingsChildCreated, LV_EVENT_CHILD_CREATED, nullptr);
+    return LV_OBJ_TREE_WALK_NEXT;
+}
+
+void pagerCompactSettingsChildCreated(lv_event_t *event)
+{
+    auto *child = static_cast<lv_obj_t *>(lv_event_get_param(event));
+    if (child)
+        lv_obj_tree_walk(child, pagerCompactSettingsControls, nullptr);
+}
+
+void pagerApplySettingsLayout()
+{
+    lv_obj_set_height(ui_AdvancedSettingsPanel, LV_PCT(92));
+    lv_obj_set_height(ui_SettingsTabView, LV_PCT(100));
+    lv_tabview_set_tab_bar_size(ui_SettingsTabView, 22);
+
+    lv_obj_set_flex_align(objects.tab_page_basic_settings, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER,
+                          LV_FLEX_ALIGN_START);
+    lv_obj_set_style_pad_top(objects.tab_page_basic_settings, 4, LV_PART_MAIN);
+    lv_obj_set_style_pad_left(objects.tab_page_basic_settings, 0, LV_PART_MAIN);
+    lv_obj_set_style_pad_right(objects.tab_page_basic_settings, 0, LV_PART_MAIN);
+    lv_obj_set_style_pad_row(objects.tab_page_basic_settings, 1, LV_PART_MAIN);
+    lv_obj_tree_walk(objects.tab_page_basic_settings, pagerRestoreMenuItemHeight, nullptr);
+    lv_obj_tree_walk(objects.tab_page_tools, pagerRestoreMenuItemHeight, nullptr);
+
+    lv_obj_t *advancedSettingsPages[] = {ui_TabPageGeneral, ui_TabPageRadio, ui_TabPageModules};
+    for (lv_obj_t *page : advancedSettingsPages) {
+        lv_obj_set_flex_align(page, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START);
+        lv_obj_set_style_pad_row(page, 1, LV_PART_MAIN);
+        lv_obj_tree_walk(page, pagerRestoreMenuItemHeight, nullptr);
+    }
+
+    lv_obj_t *settingsPanels[] = {
+        objects.settings_reboot_panel,      objects.settings_username_panel,    objects.settings_channel_panel,
+        objects.settings_region_panel,      objects.settings_modem_preset_panel, objects.settings_device_role_panel,
+        objects.settings_wifi_panel,
+        objects.settings_brightness_panel, objects.settings_theme_panel, objects.settings_screen_timeout_panel,
+        objects.settings_screen_lock_panel, objects.settings_input_control_panel,
+        objects.settings_alert_buzzer_panel, objects.settings_language_panel,
+        objects.settings_backup_restore_panel, objects.settings_reset_panel,
+        objects.settings_modify_channel_panel, objects.settings_about_panel,
+        objects.mesh_detector_panel, objects.signal_scanner_panel, objects.trace_route_panel, objects.details_panel,
+        objects.settings_timezone, objects.tools_statistics_panel, objects.tools_packet_log_panel};
+    for (lv_obj_t *panel : settingsPanels) {
+        if (panel)
+            lv_obj_tree_walk(panel, pagerCompactSettingsControls, nullptr);
+    }
+
+    lv_obj_remove_flag(objects.basic_settings_timezone_button, LV_OBJ_FLAG_HIDDEN);
+}
+}
+#endif
+
 void tft_task_handler(void *param = nullptr)
 {
     while (true) {
         // No lock held here on purpose - device-ui guards its own SPI access.
         deviceScreen->task_handler();
+#if defined(T_LORA_PAGER) && defined(HAS_QZSS_DCR)
+        pagerSyncChatEncoderMode();
+#endif
 #if defined(HAS_QZSS_DCR)
         addQzssSettings();
 #if defined(T_DECK) || defined(T_LORA_PAGER)
@@ -879,7 +957,15 @@ lv_obj_t *pagerActiveChat()
     return nullptr;
 }
 
-void pagerMessageInputKey(lv_event_t *event)
+void pagerChatFocused(lv_event_t *event)
+{
+    lv_obj_t *target = static_cast<lv_obj_t *>(lv_event_get_target(event));
+    lv_group_t *group = target ? lv_obj_get_group(target) : nullptr;
+    if (group && pagerActiveChat())
+        lv_group_set_editing(group, true);
+}
+
+void pagerChatKey(lv_event_t *event)
 {
     lv_indev_t *indev = lv_indev_active();
     if (!indev || lv_indev_get_type(indev) != LV_INDEV_TYPE_ENCODER)
@@ -910,15 +996,44 @@ void pagerMessageInputKey(lv_event_t *event)
     lv_event_stop_processing(event);
 }
 
+void pagerSyncChatEncoderMode()
+{
+    static bool chatEncoderMode = false;
+    lv_obj_t *input = objects.message_input_area;
+    lv_group_t *group = input ? lv_obj_get_group(input) : nullptr;
+    if (!group)
+        return;
+
+    lv_obj_t *chat = pagerActiveChat();
+    lv_obj_t *focused = lv_group_get_focused(group);
+    bool chatFocus = focused == input;
+    for (lv_obj_t *parent = focused; chat && parent; parent = lv_obj_get_parent(parent)) {
+        if (parent == chat) {
+            chatFocus = true;
+            break;
+        }
+    }
+    if (chat && chatFocus) {
+        lv_group_set_editing(group, true);
+        chatEncoderMode = true;
+    } else if (chatEncoderMode) {
+        lv_group_set_editing(group, false);
+        chatEncoderMode = false;
+    }
+}
+
 lv_obj_tree_walk_res_t pagerInstallChatScrollOnFocus(lv_obj_t *obj, void *)
 {
     if (!obj)
         return LV_OBJ_TREE_WALK_NEXT;
 
-    if (lv_obj_check_type(obj, &lv_label_class) && pagerHasScrollableChatAncestor(obj))
+    if (lv_obj_check_type(obj, &lv_label_class) && pagerHasScrollableChatAncestor(obj)) {
         lv_obj_add_flag(obj, LV_OBJ_FLAG_SCROLL_ON_FOCUS);
-    if (!lv_obj_check_type(obj, &lv_label_class))
+        lv_obj_add_event_cb(obj, pagerChatFocused, LV_EVENT_FOCUSED, nullptr);
+        lv_obj_add_event_cb(obj, pagerChatKey, LV_EVENT_KEY, nullptr);
+    } else {
         lv_obj_add_event_cb(obj, pagerChatChildCreated, LV_EVENT_CHILD_CREATED, nullptr);
+    }
     return LV_OBJ_TREE_WALK_NEXT;
 }
 
@@ -950,8 +1065,12 @@ void tftSetup(void)
     PacketAPI::create(PacketServer::init());
     deviceScreen->init(new PacketClient);
 #if defined(T_LORA_PAGER) && defined(HAS_QZSS_DCR)
+    pagerApplySettingsLayout();
     if (objects.message_input_area)
-        lv_obj_add_event_cb(objects.message_input_area, pagerMessageInputKey, LV_EVENT_KEY, nullptr);
+    {
+        lv_obj_add_event_cb(objects.message_input_area, pagerChatFocused, LV_EVENT_FOCUSED, nullptr);
+        lv_obj_add_event_cb(objects.message_input_area, pagerChatKey, LV_EVENT_KEY, nullptr);
+    }
     pagerEnableChatScrollOnFocus();
 #endif
 #else
