@@ -28,25 +28,30 @@ namespace
 std::atomic<uint8_t> keyboardBacklightBrightness{0};
 bool keyboardBacklightPwmAttached = false;
 
-void initializeKeyboardBacklightPwm()
+bool initializeKeyboardBacklightPwm()
 {
     if (keyboardBacklightPwmAttached)
-        return;
+        return true;
+
+    pinMode(KB_BL_PIN, OUTPUT);
+    digitalWrite(KB_BL_PIN, LOW);
 
 #if ESP_ARDUINO_VERSION >= ESP_ARDUINO_VERSION_VAL(3, 0, 0)
-    ledcAttach(KB_BL_PIN, LEDC_BACKLIGHT_FREQ, LEDC_BACKLIGHT_BIT_WIDTH);
+    keyboardBacklightPwmAttached = ledcAttach(KB_BL_PIN, LEDC_BACKLIGHT_FREQ, LEDC_BACKLIGHT_BIT_WIDTH);
 #else
     ledcSetup(LEDC_BACKLIGHT_CHANNEL, LEDC_BACKLIGHT_FREQ, LEDC_BACKLIGHT_BIT_WIDTH);
     ledcAttachPin(KB_BL_PIN, LEDC_BACKLIGHT_CHANNEL);
-#endif
-    pinMode(KB_BL_PIN, OUTPUT);
-    digitalWrite(KB_BL_PIN, LOW);
     keyboardBacklightPwmAttached = true;
+#endif
+    if (!keyboardBacklightPwmAttached)
+        LOG_WARN("Failed to attach keyboard backlight PWM on GPIO %u", KB_BL_PIN);
+    return keyboardBacklightPwmAttached;
 }
 
 void writeKeyboardBacklight(uint32_t brightness)
 {
-    initializeKeyboardBacklightPwm();
+    if (!initializeKeyboardBacklightPwm())
+        return;
 #if ESP_ARDUINO_VERSION >= ESP_ARDUINO_VERSION_VAL(3, 0, 0)
     ledcWrite(KB_BL_PIN, brightness);
 #else
