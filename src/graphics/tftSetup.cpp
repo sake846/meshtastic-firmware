@@ -364,6 +364,7 @@ namespace
 lv_obj_t *qzssDialog = nullptr;
 lv_obj_t *qzssSettingsLabel = nullptr;
 lv_group_t *qzssGroup = nullptr;
+lv_obj_t *qzssHomeStatusLabel = nullptr;
 std::vector<std::pair<lv_indev_t *, lv_group_t *>> qzssPreviousGroups;
 #if defined(T_DECK) || defined(T_LORA_PAGER)
 lv_obj_t *qzssRescanButton = nullptr;
@@ -384,6 +385,70 @@ void updateQzssSettingsLabel()
 {
     lv_label_set_text_fmt(qzssSettingsLabel, "QZSS: %s/%s", QzssDcr::isEnabled() ? "On" : "Off",
                           QzssDcr::isForwardingEnabled() ? "On" : "Off");
+}
+
+void refreshQzssHomeStatus()
+{
+    lv_obj_t *gpsLabel = objects.home_location_label;
+    if (!gpsLabel)
+        return;
+
+    if (!qzssHomeStatusLabel) {
+        lv_obj_t *parent = lv_obj_get_parent(gpsLabel);
+        for (uint32_t i = 0; parent && i < lv_obj_get_child_count(parent); ++i) {
+            lv_obj_t *child = lv_obj_get_child(parent, i);
+            if (child == gpsLabel || !lv_obj_check_type(child, &lv_label_class))
+                continue;
+
+            const char *text = lv_label_get_text(child);
+            if (std::strstr(text, "M10:") || std::strstr(text, "QZSS:") || std::strstr(text, "RX:")) {
+                qzssHomeStatusLabel = child;
+                break;
+            }
+        }
+    }
+    if (!qzssHomeStatusLabel)
+        return;
+
+    constexpr char gray[] = "808080";
+    constexpr char cyan[] = "AAFBFF";
+    char qzssStatus[24] = "QZSS:--";
+    char rxStatus[24] = "WAIT";
+    char status[96];
+    const bool m10Detected = QzssDcr::isUbloxM10Detected();
+    const bool enabled = m10Detected && QzssDcr::isEnabled();
+    const char *m10Color = m10Detected ? cyan : gray;
+    const char *qzssColor = gray;
+    const char *rxColor = gray;
+
+    if (enabled) {
+        QzssDcr::SatelliteStatus satellites[QzssDcr::MAX_QZSS_SATELLITES] = {};
+        uint8_t satelliteCount = 0;
+        if (QzssDcr::getSatelliteStatus(satellites, satelliteCount)) {
+            std::snprintf(qzssStatus, sizeof(qzssStatus), "QZSS:%u", static_cast<unsigned>(satelliteCount));
+            qzssColor = cyan;
+        } else {
+            std::snprintf(qzssStatus, sizeof(qzssStatus), "QZSS:WAIT");
+        }
+
+        uint8_t svId = 0;
+        uint8_t ageSeconds = 0;
+        if (QzssDcr::getCapturedSatellite(svId, &ageSeconds)) {
+            std::snprintf(rxStatus, sizeof(rxStatus), "Q%u %usec", static_cast<unsigned>(svId),
+                          static_cast<unsigned>(ageSeconds));
+            rxColor = cyan;
+        }
+    }
+
+    std::snprintf(status, sizeof(status), "#%s M10# #%s %s# #%s %s#", m10Color, qzssColor, qzssStatus, rxColor,
+                  rxStatus);
+    if (std::strcmp(lv_label_get_text(qzssHomeStatusLabel), status) != 0)
+        lv_label_set_text(qzssHomeStatusLabel, status);
+}
+
+void refreshQzssHomeStatusBeforeDraw(lv_event_t *)
+{
+    refreshQzssHomeStatus();
 }
 
 #if defined(T_DECK) || defined(T_LORA_PAGER)
@@ -983,73 +1048,8 @@ void startTftTask()
 #if defined(T_LORA_PAGER) && defined(HAS_QZSS_DCR)
 namespace
 {
-lv_obj_t *pagerHomeQzssStatusLabel = nullptr;
 int32_t pagerTimeoutSliderLastValue = -1;
 int8_t pagerTimeoutSliderDirection = 0;
-
-void pagerRefreshHomeQzssStatus()
-{
-    lv_obj_t *gpsLabel = objects.home_location_label;
-    if (!gpsLabel)
-        return;
-
-    if (!pagerHomeQzssStatusLabel) {
-        lv_obj_t *parent = lv_obj_get_parent(gpsLabel);
-        for (uint32_t i = 0; parent && i < lv_obj_get_child_count(parent); ++i) {
-            lv_obj_t *child = lv_obj_get_child(parent, i);
-            if (child == gpsLabel || !lv_obj_check_type(child, &lv_label_class))
-                continue;
-
-            const char *text = lv_label_get_text(child);
-            if (std::strstr(text, "M10:") || std::strstr(text, "QZSS:") || std::strstr(text, "RX:")) {
-                pagerHomeQzssStatusLabel = child;
-                break;
-            }
-        }
-    }
-    if (!pagerHomeQzssStatusLabel)
-        return;
-
-    constexpr char gray[] = "808080";
-    constexpr char cyan[] = "AAFBFF";
-    char qzssStatus[24] = "QZSS:--";
-    char rxStatus[24] = "WAIT";
-    char status[96];
-    const bool m10Detected = QzssDcr::isUbloxM10Detected();
-    const bool enabled = m10Detected && QzssDcr::isEnabled();
-    const char *m10Color = m10Detected ? cyan : gray;
-    const char *qzssColor = gray;
-    const char *rxColor = gray;
-
-    if (enabled) {
-        QzssDcr::SatelliteStatus satellites[QzssDcr::MAX_QZSS_SATELLITES] = {};
-        uint8_t satelliteCount = 0;
-        if (QzssDcr::getSatelliteStatus(satellites, satelliteCount)) {
-            std::snprintf(qzssStatus, sizeof(qzssStatus), "QZSS:%u", static_cast<unsigned>(satelliteCount));
-            qzssColor = cyan;
-        } else {
-            std::snprintf(qzssStatus, sizeof(qzssStatus), "QZSS:WAIT");
-        }
-
-        uint8_t svId = 0;
-        uint8_t ageSeconds = 0;
-        if (QzssDcr::getCapturedSatellite(svId, &ageSeconds)) {
-            std::snprintf(rxStatus, sizeof(rxStatus), "Q%u %usec", static_cast<unsigned>(svId),
-                          static_cast<unsigned>(ageSeconds));
-            rxColor = cyan;
-        }
-    }
-
-    std::snprintf(status, sizeof(status), "#%s M10# #%s %s# #%s %s#", m10Color, qzssColor, qzssStatus, rxColor,
-                  rxStatus);
-    if (std::strcmp(lv_label_get_text(pagerHomeQzssStatusLabel), status) != 0)
-        lv_label_set_text(pagerHomeQzssStatusLabel, status);
-}
-
-void pagerRefreshHomeQzssStatusBeforeDraw(lv_event_t *)
-{
-    pagerRefreshHomeQzssStatus();
-}
 
 void pagerTimeoutSliderKeyStart(lv_event_t *event)
 {
@@ -1236,10 +1236,6 @@ void tftSetup(void)
     PacketAPI::create(PacketServer::init());
     deviceScreen->init(new PacketClient);
 #if defined(T_LORA_PAGER) && defined(HAS_QZSS_DCR)
-    pagerRefreshHomeQzssStatus();
-    if (pagerHomeQzssStatusLabel)
-        lv_obj_add_event_cb(pagerHomeQzssStatusLabel, pagerRefreshHomeQzssStatusBeforeDraw,
-                            LV_EVENT_DRAW_MAIN_BEGIN, nullptr);
     if (objects.screen_timeout_slider) {
         pagerTimeoutSliderLastValue = -1;
         lv_obj_add_event_cb(objects.screen_timeout_slider, pagerTimeoutSliderKeyStart,
@@ -1341,6 +1337,12 @@ void tftSetup(void)
 #endif
 
     if (deviceScreen) {
+#if defined(HAS_QZSS_DCR)
+        refreshQzssHomeStatus();
+        if (qzssHomeStatusLabel)
+            lv_obj_add_event_cb(qzssHomeStatusLabel, refreshQzssHomeStatusBeforeDraw, LV_EVENT_DRAW_MAIN_BEGIN,
+                                nullptr);
+#endif
 #if defined(T_LORA_PAGER)
         if (auto *displayDriver = deviceScreen->getDisplayDriver()) {
             displayDriver->setKeyboardBacklightCallbacks(getPagerKeyboardBacklightBrightness,
