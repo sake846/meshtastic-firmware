@@ -1239,7 +1239,7 @@ void tftSetup(void)
     if (objects.screen_timeout_slider) {
         pagerTimeoutSliderLastValue = -1;
         lv_obj_add_event_cb(objects.screen_timeout_slider, pagerTimeoutSliderKeyStart,
-                            LV_EVENT_KEY | LV_EVENT_PREPROCESS, nullptr);
+                            static_cast<lv_event_code_t>(LV_EVENT_KEY | LV_EVENT_PREPROCESS), nullptr);
         lv_obj_add_event_cb(objects.screen_timeout_slider, pagerTimeoutSliderKeyEnd, LV_EVENT_KEY, nullptr);
         lv_obj_add_event_cb(objects.screen_timeout_slider, pagerTimeoutSliderValueChanged, LV_EVENT_VALUE_CHANGED,
                             nullptr);
