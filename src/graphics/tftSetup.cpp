@@ -12,14 +12,19 @@
 #include "graphics/driver/DisplayDriver.h"
 #include "input/TLoraPagerKeyboard.h"
 
-static bool isPagerKeyboardBacklightEnabled()
+static uint8_t getPagerKeyboardBacklightBrightness()
 {
-    return pagerKeyboardBacklightIsEnabled();
+    return pagerKeyboardBacklightGetBrightness();
 }
 
-static void setPagerKeyboardBacklightEnabled(bool enabled)
+static void setPagerKeyboardBacklightBrightness(uint8_t brightness)
 {
-    pagerKeyboardBacklightSetEnabled(enabled);
+    pagerKeyboardBacklightSetBrightness(brightness);
+}
+
+static void storePagerKeyboardBacklightBrightness()
+{
+    pagerKeyboardBacklightStoreBrightness();
 }
 #endif
 #if HAS_MUI_MIRROR
@@ -1206,7 +1211,9 @@ void tftSetup(void)
     if (deviceScreen) {
 #if defined(T_LORA_PAGER)
         if (auto *displayDriver = deviceScreen->getDisplayDriver()) {
-            displayDriver->setKeyboardBacklightCallbacks(isPagerKeyboardBacklightEnabled, setPagerKeyboardBacklightEnabled);
+            displayDriver->setKeyboardBacklightCallbacks(getPagerKeyboardBacklightBrightness,
+                                                         setPagerKeyboardBacklightBrightness,
+                                                         storePagerKeyboardBacklightBrightness);
             // Show the boot screen without starting input polling.
             lv_refr_now(displayDriver->getDisplay());
         }
