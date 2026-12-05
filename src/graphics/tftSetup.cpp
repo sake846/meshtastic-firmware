@@ -42,6 +42,8 @@ static void storePagerKeyboardBacklightBrightness()
 #include "gps/QzssDcr.h"
 #include "mesh/Throttle.h"
 #include "UptimeClock.h"
+#include <cstdio>
+#include <cstring>
 #include <vector>
 #if defined(T_DECK) || defined(T_LORA_PAGER)
 #include "gps/GPS.h"
@@ -981,6 +983,124 @@ void startTftTask()
 #if defined(T_LORA_PAGER) && defined(HAS_QZSS_DCR)
 namespace
 {
+lv_obj_t *pagerHomeQzssStatusLabel = nullptr;
+int32_t pagerTimeoutSliderLastValue = -1;
+int8_t pagerTimeoutSliderDirection = 0;
+
+void pagerRefreshHomeQzssStatus()
+{
+    lv_obj_t *gpsLabel = objects.home_location_label;
+    if (!gpsLabel)
+        return;
+
+    if (!pagerHomeQzssStatusLabel) {
+        lv_obj_t *parent = lv_obj_get_parent(gpsLabel);
+        for (uint32_t i = 0; parent && i < lv_obj_get_child_count(parent); ++i) {
+            lv_obj_t *child = lv_obj_get_child(parent, i);
+            if (child == gpsLabel || !lv_obj_check_type(child, &lv_label_class))
+                continue;
+
+            const char *text = lv_label_get_text(child);
+            if (std::strstr(text, "M10:") || std::strstr(text, "QZSS:") || std::strstr(text, "RX:")) {
+                pagerHomeQzssStatusLabel = child;
+                break;
+            }
+        }
+    }
+    if (!pagerHomeQzssStatusLabel)
+        return;
+
+    constexpr char gray[] = "808080";
+    constexpr char cyan[] = "AAFBFF";
+    char qzssStatus[24] = "QZSS:--";
+    char rxStatus[24] = "WAIT";
+    char status[96];
+    const bool m10Detected = QzssDcr::isUbloxM10Detected();
+    const bool enabled = m10Detected && QzssDcr::isEnabled();
+    const char *m10Color = m10Detected ? cyan : gray;
+    const char *qzssColor = gray;
+    const char *rxColor = gray;
+
+    if (enabled) {
+        QzssDcr::SatelliteStatus satellites[QzssDcr::MAX_QZSS_SATELLITES] = {};
+        uint8_t satelliteCount = 0;
+        if (QzssDcr::getSatelliteStatus(satellites, satelliteCount)) {
+            std::snprintf(qzssStatus, sizeof(qzssStatus), "QZSS:%u", static_cast<unsigned>(satelliteCount));
+            qzssColor = cyan;
+        } else {
+            std::snprintf(qzssStatus, sizeof(qzssStatus), "QZSS:WAIT");
+        }
+
+        uint8_t svId = 0;
+        uint8_t ageSeconds = 0;
+        if (QzssDcr::getCapturedSatellite(svId, &ageSeconds)) {
+            std::snprintf(rxStatus, sizeof(rxStatus), "Q%u %usec", static_cast<unsigned>(svId),
+                          static_cast<unsigned>(ageSeconds));
+            rxColor = cyan;
+        }
+    }
+
+    std::snprintf(status, sizeof(status), "#%s M10# #%s %s# #%s %s#", m10Color, qzssColor, qzssStatus, rxColor,
+                  rxStatus);
+    if (std::strcmp(lv_label_get_text(pagerHomeQzssStatusLabel), status) != 0)
+        lv_label_set_text(pagerHomeQzssStatusLabel, status);
+}
+
+void pagerRefreshHomeQzssStatusBeforeDraw(lv_event_t *)
+{
+    pagerRefreshHomeQzssStatus();
+}
+
+void pagerTimeoutSliderKeyStart(lv_event_t *event)
+{
+    pagerTimeoutSliderDirection = 0;
+    lv_indev_t *indev = lv_indev_active();
+    if (!indev || lv_indev_get_type(indev) != LV_INDEV_TYPE_ENCODER)
+        return;
+
+    const uint32_t key = lv_event_get_key(event);
+    if (key == LV_KEY_RIGHT || key == LV_KEY_UP)
+        pagerTimeoutSliderDirection = 1;
+    else if (key == LV_KEY_LEFT || key == LV_KEY_DOWN)
+        pagerTimeoutSliderDirection = -1;
+}
+
+void pagerTimeoutSliderKeyEnd(lv_event_t *)
+{
+    pagerTimeoutSliderDirection = 0;
+}
+
+void pagerTimeoutSliderValueChanged(lv_event_t *event)
+{
+    lv_obj_t *slider = lv_event_get_target_obj(event);
+    if (!slider)
+        return;
+
+    const int32_t value = lv_slider_get_value(slider);
+    const int32_t direction = pagerTimeoutSliderDirection;
+    if (!direction) {
+        pagerTimeoutSliderLastValue = value;
+        return;
+    }
+
+    pagerTimeoutSliderDirection = 0;
+    const int32_t minimum = lv_slider_get_min_value(slider);
+    const int32_t maximum = lv_slider_get_max_value(slider);
+    int32_t previous = pagerTimeoutSliderLastValue;
+    if (previous < minimum || previous > maximum)
+        previous = value - direction;
+
+    int32_t next = previous + direction * 2;
+    if (next < minimum)
+        next = minimum;
+    else if (next > maximum)
+        next = maximum;
+
+    pagerTimeoutSliderLastValue = next;
+    if (next != value)
+        lv_slider_set_value(slider, next, LV_ANIM_OFF);
+}
+
 bool pagerHasScrollableChatAncestor(lv_obj_t *obj)
 {
     for (lv_obj_t *parent = lv_obj_get_parent(obj); parent && parent != objects.messages_panel;
@@ -1116,6 +1236,18 @@ void tftSetup(void)
     PacketAPI::create(PacketServer::init());
     deviceScreen->init(new PacketClient);
 #if defined(T_LORA_PAGER) && defined(HAS_QZSS_DCR)
+    pagerRefreshHomeQzssStatus();
+    if (pagerHomeQzssStatusLabel)
+        lv_obj_add_event_cb(pagerHomeQzssStatusLabel, pagerRefreshHomeQzssStatusBeforeDraw,
+                            LV_EVENT_DRAW_MAIN_BEGIN, nullptr);
+    if (objects.screen_timeout_slider) {
+        pagerTimeoutSliderLastValue = -1;
+        lv_obj_add_event_cb(objects.screen_timeout_slider, pagerTimeoutSliderKeyStart,
+                            LV_EVENT_KEY | LV_EVENT_PREPROCESS, nullptr);
+        lv_obj_add_event_cb(objects.screen_timeout_slider, pagerTimeoutSliderKeyEnd, LV_EVENT_KEY, nullptr);
+        lv_obj_add_event_cb(objects.screen_timeout_slider, pagerTimeoutSliderValueChanged, LV_EVENT_VALUE_CHANGED,
+                            nullptr);
+    }
     pagerApplySettingsLayout();
     if (objects.message_input_area)
     {

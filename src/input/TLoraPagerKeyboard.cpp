@@ -95,7 +95,8 @@ void writeKeyboardBacklight(uint32_t brightness)
 {
     if (!initializeKeyboardBacklightPwm())
         return;
-    const uint32_t duty = brightness * ((1UL << LEDC_BACKLIGHT_BIT_WIDTH) - 1) / 100;
+    const uint32_t brightnessSquared = brightness * brightness;
+    const uint32_t duty = brightnessSquared * ((1UL << LEDC_BACKLIGHT_BIT_WIDTH) - 1) / 10000;
 #if ESP_ARDUINO_VERSION >= ESP_ARDUINO_VERSION_VAL(3, 0, 0)
     ledcWrite(KB_BL_PIN, duty);
 #else
