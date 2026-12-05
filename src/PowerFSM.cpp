@@ -228,7 +228,13 @@ static void lsIdle()
                 // Not the button: the accelerometer can have raised the line instead.
                 else if (config.display.wake_on_tap_or_motion &&
                          digitalRead(MOTION_WAKE_INT_PIN) == (MOTION_WAKE_INT_ACTIVE_HIGH ? HIGH : LOW)) {
+#if defined(T_LORA_PAGER) && defined(BHI260AP_INT) && !MESHTASTIC_EXCLUDE_ACCELEROMETER
+                    if (accelerometerThread)
+                        accelerometerThread->start();
+                    powerFSM.trigger(EVENT_WAKE_TIMER);
+#else
                     powerFSM.trigger(EVENT_INPUT);
+#endif
                 }
 #endif
                 else {

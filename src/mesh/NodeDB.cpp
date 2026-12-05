@@ -1477,6 +1477,10 @@ void NodeDB::installDefaultConfig(bool preserveKey = false)
     config.display.wake_on_tap_or_motion = true;
 #endif
 
+#ifdef T_LORA_PAGER
+    config.display.wake_on_tap_or_motion = true;
+#endif
+
 #if defined(T_ECHO_CARD)
     config.display.screen_on_secs = 60;
 #endif

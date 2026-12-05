@@ -61,6 +61,14 @@ class AccelerometerThread : public concurrency::OSThread
         setIntervalFromNow(0);
     };
 
+#if defined(T_LORA_PAGER) && defined(HAS_BHI260AP)
+    void setTiltWakeEnabled(bool enabled)
+    {
+        if (sensor && device.type == ScanI2C::DeviceType::BHI260AP)
+            static_cast<BHI260APSensor *>(sensor.get())->setTiltWakeEnabled(enabled);
+    }
+#endif
+
     void calibrate(uint16_t forSeconds)
     {
         if (sensor) {

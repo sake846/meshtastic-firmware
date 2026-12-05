@@ -18,19 +18,38 @@ class BHI260APSensor : public MotionSensor
     SensorBHI260AP sensor;
     std::unique_ptr<SensorStepCounter> stepCounter;
     bool stepCounterReady = false;
+#ifdef T_LORA_PAGER
+    bool tiltWakeReady = false;
+    bool hasTiltReference = false;
+    bool tiltReturnPending = false;
+    float gravityScale = 0.0f;
+    float referenceGravity[3] = {};
+    float tiltedGravity[3] = {};
+    uint64_t tiltStartedAt = 0;
+#else
     bool wakeRequested = false;
+#endif
     bool pollSensor();
 #ifdef BHI260AP_INT
     uint32_t lastPollMs = 0;
 #endif
 
+#ifdef T_LORA_PAGER
+    static void onGravityVector(uint8_t sensor_id, const uint8_t *data, uint32_t size, uint64_t *timestamp,
+                                void *user_data);
+    void processGravityVector(float x, float y, float z, uint64_t timestamp);
+#else
     // Fires from sensor.update() when the fusion hub reports a wrist tilt.
     static void onWristTilt(uint8_t sensor_id, const uint8_t *data, uint32_t size, uint64_t *timestamp, void *user_data);
+#endif
 
   public:
     explicit BHI260APSensor(ScanI2C::FoundDevice foundDevice);
     virtual bool init() override;
     virtual int32_t runOnce() override;
+#ifdef T_LORA_PAGER
+    void setTiltWakeEnabled(bool enabled);
+#endif
 #ifdef MESHTASTIC_INCLUDE_INKHUD
     StepSource stepSource() const override { return stepCounterReady ? StepSource::Hardware : StepSource::None; }
     bool syncStepCounter() override { return stepCounterReady && pollSensor(); }

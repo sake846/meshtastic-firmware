@@ -76,6 +76,7 @@
 
 // gyroscope BHI260AP
 #define HAS_BHI260AP
+#define BHI260AP_INT 8
 
 // battery charger BQ25896
 #define HAS_PPM 1

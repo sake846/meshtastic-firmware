@@ -1019,6 +1019,11 @@ void AdminModule::handleSetConfig(const meshtastic_Config &c, bool fromOthers)
             config.bluetooth.enabled = false;
         }
 #if !defined(ARCH_PORTDUINO) && !MESHTASTIC_EXCLUDE_ENVIRONMENTAL_SENSOR && !MESHTASTIC_EXCLUDE_ACCELEROMETER
+#if defined(T_LORA_PAGER) && defined(HAS_BHI260AP)
+        if (accelerometerThread &&
+            config.display.wake_on_tap_or_motion != c.payload_variant.display.wake_on_tap_or_motion)
+            accelerometerThread->setTiltWakeEnabled(c.payload_variant.display.wake_on_tap_or_motion);
+#endif
         reconcileAccelerometerThread(config.display.wake_on_tap_or_motion, c.payload_variant.display.wake_on_tap_or_motion,
                                      config.device.double_tap_as_button_press);
 #endif
