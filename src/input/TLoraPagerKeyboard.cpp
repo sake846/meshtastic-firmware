@@ -7,6 +7,8 @@
 
 #include <algorithm>
 #include <Preferences.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
 
 #include <atomic>
 
@@ -31,6 +33,30 @@ namespace
 std::atomic<uint8_t> keyboardBacklightBrightness{0};
 bool keyboardBacklightPwmAttached = false;
 std::atomic<bool> keyboardBacklightBrightnessLoaded{false};
+TaskHandle_t keyboardBacklightStoreTask = nullptr;
+
+void storeKeyboardBacklightTask(void *)
+{
+    for (;;) {
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        Preferences preferences;
+        if (preferences.begin("tloraPager", false)) {
+            preferences.putUChar("kbLight", keyboardBacklightBrightness.load());
+            preferences.end();
+        }
+    }
+}
+
+void startKeyboardBacklightStoreTask()
+{
+    if (!keyboardBacklightStoreTask) {
+        if (xTaskCreate(storeKeyboardBacklightTask, "kbLightSave", 4096, nullptr, 1, &keyboardBacklightStoreTask) !=
+            pdPASS) {
+            keyboardBacklightStoreTask = nullptr;
+            LOG_WARN("Failed to start keyboard backlight settings task");
+        }
+    }
+}
 
 void loadKeyboardBacklightBrightness()
 {
@@ -95,11 +121,9 @@ void pagerKeyboardBacklightSetBrightness(uint8_t brightness)
 void pagerKeyboardBacklightStoreBrightness()
 {
     loadKeyboardBacklightBrightness();
-    Preferences preferences;
-    if (preferences.begin("tloraPager", false)) {
-        preferences.putUChar("kbLight", keyboardBacklightBrightness.load());
-        preferences.end();
-    }
+    startKeyboardBacklightStoreTask();
+    if (keyboardBacklightStoreTask)
+        xTaskNotifyGive(keyboardBacklightStoreTask);
 }
 
 bool pagerKeyboardBacklightIsEnabled()
@@ -165,6 +189,7 @@ TLoraPagerKeyboard::TLoraPagerKeyboard() : TCA8418KeyboardBase(_TCA8418_ROWS, _T
 void TLoraPagerKeyboard::reset(void)
 {
     loadKeyboardBacklightBrightness();
+    startKeyboardBacklightStoreTask();
     TCA8418KeyboardBase::reset();
     modifierFlag = 0;
     enableInterrupts();
