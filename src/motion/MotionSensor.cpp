@@ -409,7 +409,7 @@ void MotionSensor::followOrientation(float x, float y, float z)
 #if !MESHTASTIC_EXCLUDE_POWER_FSM
 void MotionSensor::wakeScreen()
 {
-    if (powerFSM.getState() == &stateDARK) {
+    if (powerFSM.getState() == &stateDARK || powerFSM.getState() == &stateNB) {
         LOG_DEBUG("Motion wakeScreen detected");
         if (config.display.wake_on_tap_or_motion)
             powerFSM.trigger(EVENT_INPUT);
