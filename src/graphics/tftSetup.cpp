@@ -961,10 +961,25 @@ lv_obj_tree_walk_res_t pagerCompactSettingsControls(lv_obj_t *obj, void *)
 {
     if (!obj)
         return LV_OBJ_TREE_WALK_NEXT;
-    if (lv_obj_check_type(obj, &lv_button_class) || lv_obj_check_type(obj, &lv_dropdown_class))
+    if (lv_obj_check_type(obj, &lv_button_class))
+        lv_obj_set_height(obj, 20);
+    else if (lv_obj_check_type(obj, &lv_dropdown_class))
         lv_obj_set_height(obj, 24);
-    else
+    else {
+        if (lv_obj_check_type(obj, &lv_slider_class)) {
+            const lv_style_selector_t focusSelectors[] = {
+                (lv_style_selector_t)LV_PART_MAIN | (lv_style_selector_t)LV_STATE_FOCUS_KEY,
+                (lv_style_selector_t)LV_PART_MAIN | (lv_style_selector_t)LV_STATE_FOCUSED,
+                (lv_style_selector_t)LV_PART_MAIN | (lv_style_selector_t)LV_STATE_FOCUS_KEY |
+                    (lv_style_selector_t)LV_STATE_FOCUSED};
+            for (lv_style_selector_t selector : focusSelectors) {
+                lv_obj_set_style_outline_width(obj, 0, selector);
+                lv_obj_set_style_border_width(obj, 2, selector);
+                lv_obj_set_style_border_color(obj, lv_color_hex(0xaafbff), selector);
+            }
+        }
         lv_obj_add_event_cb(obj, pagerCompactSettingsChildCreated, LV_EVENT_CHILD_CREATED, nullptr);
+    }
     return LV_OBJ_TREE_WALK_NEXT;
 }
 
