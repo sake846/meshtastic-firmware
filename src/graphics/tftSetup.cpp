@@ -11,6 +11,9 @@
 #if defined(T_LORA_PAGER)
 #include "graphics/driver/DisplayDriver.h"
 #include "input/TLoraPagerKeyboard.h"
+#include "mesh/NodeDB.h"
+#include "motion/AccelerometerThread.h"
+extern AccelerometerThread *accelerometerThread;
 
 static uint8_t getPagerKeyboardBacklightBrightness()
 {
@@ -1050,6 +1053,82 @@ namespace
 {
 int32_t pagerTimeoutSliderLastValue = -1;
 int8_t pagerTimeoutSliderDirection = 0;
+lv_obj_t *pagerTiltReturnSwitch = nullptr;
+bool pagerTiltReturnPending = false;
+
+void pagerSetTiltReturnWake(bool enabled)
+{
+    config.display.wake_on_tap_or_motion = enabled;
+    if (accelerometerThread) {
+        accelerometerThread->setTiltWakeEnabled(enabled);
+#ifdef MESHTASTIC_INCLUDE_INKHUD
+        accelerometerThread->setMotionPolling(enabled || config.device.double_tap_as_button_press);
+#else
+        if (enabled && !accelerometerThread->enabled) {
+            accelerometerThread->enabled = true;
+            accelerometerThread->start();
+        } else if (!enabled && !config.device.double_tap_as_button_press &&
+                   !accelerometerThread->providesHeading() && !HAS_SCREEN_AUTO_ROTATE) {
+            accelerometerThread->disable();
+        }
+#endif
+    }
+    if (nodeDB && !nodeDB->saveToDisk(SEGMENT_CONFIG))
+        LOG_WARN("Failed to save tilt-return wake setting");
+}
+
+void pagerTiltReturnValueChanged(lv_event_t *event)
+{
+    pagerTiltReturnPending = lv_obj_has_state(lv_event_get_target_obj(event), LV_STATE_CHECKED);
+}
+
+void pagerBeginScreenTimeoutEdit(lv_event_t *)
+{
+    pagerTiltReturnPending = config.display.wake_on_tap_or_motion;
+    if (pagerTiltReturnSwitch)
+        lv_obj_set_state(pagerTiltReturnSwitch, LV_STATE_CHECKED, pagerTiltReturnPending);
+}
+
+void pagerCommitScreenTimeoutEdit(lv_event_t *)
+{
+    if (pagerTiltReturnPending != config.display.wake_on_tap_or_motion)
+        pagerSetTiltReturnWake(pagerTiltReturnPending);
+}
+
+void pagerCancelScreenTimeoutEdit(lv_event_t *)
+{
+    pagerTiltReturnPending = config.display.wake_on_tap_or_motion;
+    if (pagerTiltReturnSwitch)
+        lv_obj_set_state(pagerTiltReturnSwitch, LV_STATE_CHECKED, pagerTiltReturnPending);
+}
+
+void pagerAddTiltReturnSwitch()
+{
+    lv_obj_t *panel = objects.settings_screen_timeout_panel;
+    if (!panel || !objects.screen_timeout_slider || pagerTiltReturnSwitch)
+        return;
+
+    auto *label = lv_label_create(panel);
+    lv_label_set_text(label, "Tilt return wake");
+    lv_obj_set_width(label, 150);
+    lv_obj_align(label, LV_ALIGN_TOP_LEFT, 8, 46);
+
+    pagerTiltReturnSwitch = lv_switch_create(panel);
+    lv_obj_set_size(pagerTiltReturnSwitch, 50, 25);
+    lv_obj_align(pagerTiltReturnSwitch, LV_ALIGN_TOP_RIGHT, -8, 42);
+    lv_obj_set_style_bg_color(pagerTiltReturnSwitch, lv_color_hex(0xb4b4b4), LV_PART_MAIN);
+    lv_obj_set_style_border_width(pagerTiltReturnSwitch, 2, LV_PART_MAIN);
+    lv_obj_set_style_border_color(pagerTiltReturnSwitch, lv_color_hex(0x606060), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(pagerTiltReturnSwitch, lv_color_white(), LV_PART_KNOB);
+    lv_obj_set_style_bg_color(pagerTiltReturnSwitch, lv_color_hex(0x67ea94), LV_PART_INDICATOR | LV_STATE_CHECKED);
+    lv_obj_set_state(pagerTiltReturnSwitch, LV_STATE_CHECKED, config.display.wake_on_tap_or_motion);
+    lv_obj_add_flag(pagerTiltReturnSwitch, LV_OBJ_FLAG_EVENT_BUBBLE);
+    lv_obj_remove_flag(pagerTiltReturnSwitch, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(pagerTiltReturnSwitch, pagerTiltReturnValueChanged, LV_EVENT_VALUE_CHANGED, nullptr);
+    if (auto *group = lv_obj_get_group(objects.screen_timeout_slider))
+        lv_group_add_obj(group, pagerTiltReturnSwitch);
+    lv_obj_add_event_cb(panel, pagerCancelScreenTimeoutEdit, LV_EVENT_CANCEL, nullptr);
+}
 
 void pagerTimeoutSliderKeyStart(lv_event_t *event)
 {
@@ -1244,6 +1323,13 @@ void tftSetup(void)
         lv_obj_add_event_cb(objects.screen_timeout_slider, pagerTimeoutSliderValueChanged, LV_EVENT_VALUE_CHANGED,
                             nullptr);
     }
+    pagerAddTiltReturnSwitch();
+    if (objects.basic_settings_timeout_button)
+        lv_obj_add_event_cb(objects.basic_settings_timeout_button, pagerBeginScreenTimeoutEdit, LV_EVENT_CLICKED, nullptr);
+    if (objects.obj12__ok_button_w)
+        lv_obj_add_event_cb(objects.obj12__ok_button_w, pagerCommitScreenTimeoutEdit, LV_EVENT_CLICKED, nullptr);
+    if (objects.obj12__cancel_button_w)
+        lv_obj_add_event_cb(objects.obj12__cancel_button_w, pagerCancelScreenTimeoutEdit, LV_EVENT_CLICKED, nullptr);
     pagerApplySettingsLayout();
     if (objects.message_input_area)
     {

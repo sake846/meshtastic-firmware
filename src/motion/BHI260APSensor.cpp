@@ -145,8 +145,6 @@ bool BHI260APSensor::init()
 #endif
 
 #ifdef T_LORA_PAGER
-        // Existing Pager configs predate this gesture and may still have wake-on-motion disabled.
-        config.display.wake_on_tap_or_motion = true;
         setTiltWakeEnabled(config.display.wake_on_tap_or_motion);
 #else
         // Wrist tilt wakes the screen on boards that use the stock gesture.
