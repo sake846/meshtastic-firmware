@@ -44,12 +44,12 @@ void BHI260APSensor::processGravityVector(float x, float y, float z)
     y /= magnitude;
     z /= magnitude;
 
-    if (!config.display.wake_on_tap_or_motion || !screen || screen->isScreenOn() || !tiltWakeReady) {
+    if (!config.display.wake_on_tap_or_motion || !screen || !tiltWakeReady) {
         hasTiltReference = false;
         return;
     }
 
-    if (!hasTiltReference) {
+    if (screen->isScreenOn() || !hasTiltReference) {
         referenceGravity[0] = x;
         referenceGravity[1] = y;
         referenceGravity[2] = z;
