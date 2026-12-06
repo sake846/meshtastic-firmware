@@ -51,7 +51,7 @@ void PowerFSM_setup();
 #else
 #include <Fsm.h>
 extern Fsm powerFSM;
-extern State stateON, statePOWER, stateSERIAL, stateNB, stateDARK;
+extern State stateON, statePOWER, stateSERIAL, stateNB, stateDARK, stateLS;
 
 void PowerFSM_setup();
 #endif
