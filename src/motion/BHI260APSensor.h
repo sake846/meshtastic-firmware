@@ -21,11 +21,8 @@ class BHI260APSensor : public MotionSensor
 #ifdef T_LORA_PAGER
     bool tiltWakeReady = false;
     bool hasTiltReference = false;
-    bool tiltReturnPending = false;
     float gravityScale = 0.0f;
     float referenceGravity[3] = {};
-    float tiltedGravity[3] = {};
-    uint64_t tiltStartedAt = 0;
 #else
     bool wakeRequested = false;
 #endif
@@ -35,9 +32,8 @@ class BHI260APSensor : public MotionSensor
 #endif
 
 #ifdef T_LORA_PAGER
-    static void onGravityVector(uint8_t sensor_id, const uint8_t *data, uint32_t size, uint64_t *timestamp,
-                                void *user_data);
-    void processGravityVector(float x, float y, float z, uint64_t timestamp);
+    static void onGravityVector(uint8_t sensor_id, const uint8_t *data, uint32_t size, uint64_t *timestamp, void *user_data);
+    void processGravityVector(float x, float y, float z);
 #else
     // Fires from sensor.update() when the fusion hub reports a wrist tilt.
     static void onWristTilt(uint8_t sensor_id, const uint8_t *data, uint32_t size, uint64_t *timestamp, void *user_data);

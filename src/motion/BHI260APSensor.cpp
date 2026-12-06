@@ -23,20 +23,18 @@ void BHI260APSensor::onWristTilt(uint8_t, const uint8_t *, uint32_t, uint64_t *,
 }
 #endif
 #ifdef T_LORA_PAGER
-void BHI260APSensor::onGravityVector(uint8_t, const uint8_t *data, uint32_t size, uint64_t *timestamp,
-                                     void *user_data)
+void BHI260APSensor::onGravityVector(uint8_t, const uint8_t *data, uint32_t size, uint64_t *, void *user_data)
 {
-    if (!data || size < 6 || !timestamp)
+    if (!data || size < 6)
         return;
 
     auto *self = static_cast<BHI260APSensor *>(user_data);
     bhy2_data_xyz gravity{};
     bhy2_parse_xyz(data, &gravity);
-    self->processGravityVector(gravity.x * self->gravityScale, gravity.y * self->gravityScale,
-                               gravity.z * self->gravityScale, *timestamp);
+    self->processGravityVector(gravity.x * self->gravityScale, gravity.y * self->gravityScale, gravity.z * self->gravityScale);
 }
 
-void BHI260APSensor::processGravityVector(float x, float y, float z, uint64_t timestamp)
+void BHI260APSensor::processGravityVector(float x, float y, float z)
 {
     const float magnitude = sqrtf(x * x + y * y + z * z);
     if (magnitude < 0.001f)
@@ -48,7 +46,6 @@ void BHI260APSensor::processGravityVector(float x, float y, float z, uint64_t ti
 
     if (!config.display.wake_on_tap_or_motion || !screen || screen->isScreenOn() || !tiltWakeReady) {
         hasTiltReference = false;
-        tiltReturnPending = false;
         return;
     }
 
@@ -60,29 +57,9 @@ void BHI260APSensor::processGravityVector(float x, float y, float z, uint64_t ti
         return;
     }
 
-    if (!tiltReturnPending) {
-        const float fromReference = referenceGravity[0] * x + referenceGravity[1] * y + referenceGravity[2] * z;
-        if (fromReference <= 0.5f) {
-            tiltedGravity[0] = x;
-            tiltedGravity[1] = y;
-            tiltedGravity[2] = z;
-            tiltStartedAt = timestamp;
-            tiltReturnPending = true;
-        }
-        return;
-    }
-
-    constexpr uint64_t tiltReturnWindowTicks = 3 * 1000 * 64; // BHI timestamps use 15.625 us ticks.
-    if (timestamp - tiltStartedAt > tiltReturnWindowTicks) {
+    const float fromReference = referenceGravity[0] * x + referenceGravity[1] * y + referenceGravity[2] * z;
+    if (fromReference <= 0.5f) {
         hasTiltReference = false;
-        tiltReturnPending = false;
-        return;
-    }
-
-    const float fromTilt = tiltedGravity[0] * x + tiltedGravity[1] * y + tiltedGravity[2] * z;
-    if (fromTilt <= 0.5f) {
-        hasTiltReference = false;
-        tiltReturnPending = false;
         wakeScreen();
     }
 }
@@ -99,14 +76,13 @@ void BHI260APSensor::setTiltWakeEnabled(bool enabled)
                         sensor.configure(gravityVector, 25.0f, 1000);
         if (!tiltWakeReady) {
             sensor.removeResultEvent(gravityVector, onGravityVector);
-            LOG_WARN("BHI260AP gravity stream unavailable, tilt-return wake disabled");
+            LOG_WARN("BHI260AP gravity stream unavailable, tilt wake disabled");
         }
     } else {
         sensor.removeResultEvent(gravityVector, onGravityVector);
         sensor.configure(gravityVector, 0, 0);
         tiltWakeReady = false;
         hasTiltReference = false;
-        tiltReturnPending = false;
     }
 }
 #endif
