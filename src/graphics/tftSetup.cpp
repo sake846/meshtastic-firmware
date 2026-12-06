@@ -367,7 +367,6 @@ namespace
 lv_obj_t *qzssDialog = nullptr;
 lv_obj_t *qzssSettingsLabel = nullptr;
 lv_group_t *qzssGroup = nullptr;
-lv_obj_t *qzssHomeStatusLabel = nullptr;
 std::vector<std::pair<lv_indev_t *, lv_group_t *>> qzssPreviousGroups;
 #if defined(T_DECK) || defined(T_LORA_PAGER)
 lv_obj_t *qzssRescanButton = nullptr;
@@ -388,70 +387,6 @@ void updateQzssSettingsLabel()
 {
     lv_label_set_text_fmt(qzssSettingsLabel, "QZSS: %s/%s", QzssDcr::isEnabled() ? "On" : "Off",
                           QzssDcr::isForwardingEnabled() ? "On" : "Off");
-}
-
-void refreshQzssHomeStatus()
-{
-    lv_obj_t *gpsLabel = objects.home_location_label;
-    if (!gpsLabel)
-        return;
-
-    if (!qzssHomeStatusLabel) {
-        lv_obj_t *parent = lv_obj_get_parent(gpsLabel);
-        for (uint32_t i = 0; parent && i < lv_obj_get_child_count(parent); ++i) {
-            lv_obj_t *child = lv_obj_get_child(parent, i);
-            if (child == gpsLabel || !lv_obj_check_type(child, &lv_label_class))
-                continue;
-
-            const char *text = lv_label_get_text(child);
-            if (std::strstr(text, "M10:") || std::strstr(text, "QZSS:") || std::strstr(text, "RX:")) {
-                qzssHomeStatusLabel = child;
-                break;
-            }
-        }
-    }
-    if (!qzssHomeStatusLabel)
-        return;
-
-    constexpr char gray[] = "808080";
-    constexpr char cyan[] = "AAFBFF";
-    char qzssStatus[24] = "QZSS:--";
-    char rxStatus[24] = "WAIT";
-    char status[96];
-    const bool m10Detected = QzssDcr::isUbloxM10Detected();
-    const bool enabled = m10Detected && QzssDcr::isEnabled();
-    const char *m10Color = m10Detected ? cyan : gray;
-    const char *qzssColor = gray;
-    const char *rxColor = gray;
-
-    if (enabled) {
-        QzssDcr::SatelliteStatus satellites[QzssDcr::MAX_QZSS_SATELLITES] = {};
-        uint8_t satelliteCount = 0;
-        if (QzssDcr::getSatelliteStatus(satellites, satelliteCount)) {
-            std::snprintf(qzssStatus, sizeof(qzssStatus), "QZSS:%u", static_cast<unsigned>(satelliteCount));
-            qzssColor = cyan;
-        } else {
-            std::snprintf(qzssStatus, sizeof(qzssStatus), "QZSS:WAIT");
-        }
-
-        uint8_t svId = 0;
-        uint8_t ageSeconds = 0;
-        if (QzssDcr::getCapturedSatellite(svId, &ageSeconds)) {
-            std::snprintf(rxStatus, sizeof(rxStatus), "Q%u %usec", static_cast<unsigned>(svId),
-                          static_cast<unsigned>(ageSeconds));
-            rxColor = cyan;
-        }
-    }
-
-    std::snprintf(status, sizeof(status), "#%s M10# #%s %s# #%s %s#", m10Color, qzssColor, qzssStatus, rxColor,
-                  rxStatus);
-    if (std::strcmp(lv_label_get_text(qzssHomeStatusLabel), status) != 0)
-        lv_label_set_text(qzssHomeStatusLabel, status);
-}
-
-void refreshQzssHomeStatusBeforeDraw(lv_event_t *)
-{
-    refreshQzssHomeStatus();
 }
 
 #if defined(T_DECK) || defined(T_LORA_PAGER)
@@ -947,89 +882,6 @@ bool muiInjectInputEvent(uint32_t eventCode, uint32_t kbChar, uint32_t touchX, u
 namespace
 {
 void pagerSyncChatEncoderMode();
-
-lv_obj_tree_walk_res_t pagerRestoreMenuItemHeight(lv_obj_t *obj, void *)
-{
-    if (obj && lv_obj_check_type(obj, &lv_button_class))
-        lv_obj_set_height(obj, 30);
-    return LV_OBJ_TREE_WALK_NEXT;
-}
-
-void pagerCompactSettingsChildCreated(lv_event_t *event);
-
-lv_obj_tree_walk_res_t pagerCompactSettingsControls(lv_obj_t *obj, void *)
-{
-    if (!obj)
-        return LV_OBJ_TREE_WALK_NEXT;
-    if (lv_obj_check_type(obj, &lv_button_class))
-        lv_obj_set_height(obj, 20);
-    else if (lv_obj_check_type(obj, &lv_dropdown_class))
-        lv_obj_set_height(obj, 24);
-    else {
-        if (lv_obj_check_type(obj, &lv_slider_class)) {
-            const lv_style_selector_t focusSelectors[] = {
-                (lv_style_selector_t)LV_PART_MAIN | (lv_style_selector_t)LV_STATE_FOCUS_KEY,
-                (lv_style_selector_t)LV_PART_MAIN | (lv_style_selector_t)LV_STATE_FOCUSED,
-                (lv_style_selector_t)LV_PART_MAIN | (lv_style_selector_t)LV_STATE_FOCUS_KEY |
-                    (lv_style_selector_t)LV_STATE_FOCUSED};
-            for (lv_style_selector_t selector : focusSelectors) {
-                lv_obj_set_style_outline_width(obj, 0, selector);
-                lv_obj_set_style_border_width(obj, 2, selector);
-                lv_obj_set_style_border_color(obj, lv_color_hex(0xaafbff), selector);
-            }
-        }
-        lv_obj_add_event_cb(obj, pagerCompactSettingsChildCreated, LV_EVENT_CHILD_CREATED, nullptr);
-    }
-    return LV_OBJ_TREE_WALK_NEXT;
-}
-
-void pagerCompactSettingsChildCreated(lv_event_t *event)
-{
-    auto *child = static_cast<lv_obj_t *>(lv_event_get_param(event));
-    if (child)
-        lv_obj_tree_walk(child, pagerCompactSettingsControls, nullptr);
-}
-
-void pagerApplySettingsLayout()
-{
-    lv_obj_set_height(ui_AdvancedSettingsPanel, LV_PCT(92));
-    lv_obj_set_height(ui_SettingsTabView, LV_PCT(100));
-    lv_tabview_set_tab_bar_size(ui_SettingsTabView, 22);
-
-    lv_obj_set_flex_align(objects.tab_page_basic_settings, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER,
-                          LV_FLEX_ALIGN_START);
-    lv_obj_set_style_pad_top(objects.tab_page_basic_settings, 4, LV_PART_MAIN);
-    lv_obj_set_style_pad_left(objects.tab_page_basic_settings, 0, LV_PART_MAIN);
-    lv_obj_set_style_pad_right(objects.tab_page_basic_settings, 0, LV_PART_MAIN);
-    lv_obj_set_style_pad_row(objects.tab_page_basic_settings, 1, LV_PART_MAIN);
-    lv_obj_tree_walk(objects.tab_page_basic_settings, pagerRestoreMenuItemHeight, nullptr);
-    lv_obj_tree_walk(objects.tab_page_tools, pagerRestoreMenuItemHeight, nullptr);
-
-    lv_obj_t *advancedSettingsPages[] = {ui_TabPageGeneral, ui_TabPageRadio, ui_TabPageModules};
-    for (lv_obj_t *page : advancedSettingsPages) {
-        lv_obj_set_flex_align(page, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START);
-        lv_obj_set_style_pad_row(page, 1, LV_PART_MAIN);
-        lv_obj_tree_walk(page, pagerRestoreMenuItemHeight, nullptr);
-    }
-
-    lv_obj_t *settingsPanels[] = {
-        objects.settings_reboot_panel,      objects.settings_username_panel,    objects.settings_channel_panel,
-        objects.settings_region_panel,      objects.settings_modem_preset_panel, objects.settings_device_role_panel,
-        objects.settings_wifi_panel,
-        objects.settings_brightness_panel, objects.settings_theme_panel, objects.settings_screen_timeout_panel,
-        objects.settings_screen_lock_panel, objects.settings_input_control_panel,
-        objects.settings_alert_buzzer_panel, objects.settings_language_panel,
-        objects.settings_backup_restore_panel, objects.settings_reset_panel,
-        objects.settings_modify_channel_panel, objects.settings_about_panel,
-        objects.mesh_detector_panel, objects.signal_scanner_panel, objects.trace_route_panel, objects.details_panel,
-        objects.settings_timezone, objects.tools_statistics_panel, objects.tools_packet_log_panel};
-    for (lv_obj_t *panel : settingsPanels) {
-        if (panel)
-            lv_obj_tree_walk(panel, pagerCompactSettingsControls, nullptr);
-    }
-
-    lv_obj_remove_flag(objects.basic_settings_timezone_button, LV_OBJ_FLAG_HIDDEN);
-}
 }
 #endif
 
@@ -1066,135 +918,6 @@ void startTftTask()
 #if defined(T_LORA_PAGER) && defined(HAS_QZSS_DCR)
 namespace
 {
-int32_t pagerTimeoutSliderLastValue = -1;
-int8_t pagerTimeoutSliderDirection = 0;
-lv_obj_t *pagerTiltReturnSwitch = nullptr;
-bool pagerTiltReturnPending = false;
-
-void pagerSetTiltReturnWake(bool enabled)
-{
-    config.display.wake_on_tap_or_motion = enabled;
-    if (accelerometerThread) {
-        accelerometerThread->setTiltWakeEnabled(enabled);
-#ifdef MESHTASTIC_INCLUDE_INKHUD
-        accelerometerThread->setMotionPolling(enabled || config.device.double_tap_as_button_press);
-#else
-        if (enabled && !accelerometerThread->enabled) {
-            accelerometerThread->enabled = true;
-            accelerometerThread->start();
-        } else if (!enabled && !config.device.double_tap_as_button_press &&
-                   !accelerometerThread->providesHeading() && !HAS_SCREEN_AUTO_ROTATE) {
-            accelerometerThread->disable();
-        }
-#endif
-    }
-    if (nodeDB && !nodeDB->saveToDisk(SEGMENT_CONFIG))
-        LOG_WARN("Failed to save tilt-return wake setting");
-}
-
-void pagerTiltReturnValueChanged(lv_event_t *event)
-{
-    pagerTiltReturnPending = lv_obj_has_state(lv_event_get_target_obj(event), LV_STATE_CHECKED);
-}
-
-void pagerBeginScreenTimeoutEdit(lv_event_t *)
-{
-    pagerTiltReturnPending = config.display.wake_on_tap_or_motion;
-    if (pagerTiltReturnSwitch)
-        lv_obj_set_state(pagerTiltReturnSwitch, LV_STATE_CHECKED, pagerTiltReturnPending);
-}
-
-void pagerCommitScreenTimeoutEdit(lv_event_t *)
-{
-    if (pagerTiltReturnPending != config.display.wake_on_tap_or_motion)
-        pagerSetTiltReturnWake(pagerTiltReturnPending);
-}
-
-void pagerCancelScreenTimeoutEdit(lv_event_t *)
-{
-    pagerTiltReturnPending = config.display.wake_on_tap_or_motion;
-    if (pagerTiltReturnSwitch)
-        lv_obj_set_state(pagerTiltReturnSwitch, LV_STATE_CHECKED, pagerTiltReturnPending);
-}
-
-void pagerAddTiltReturnSwitch()
-{
-    lv_obj_t *panel = objects.settings_screen_timeout_panel;
-    if (!panel || !objects.screen_timeout_slider || pagerTiltReturnSwitch)
-        return;
-
-    auto *label = lv_label_create(panel);
-    lv_label_set_text(label, "Tilt return wake");
-    lv_obj_set_width(label, 150);
-    lv_obj_align(label, LV_ALIGN_TOP_LEFT, 8, 46);
-
-    pagerTiltReturnSwitch = lv_switch_create(panel);
-    lv_obj_set_size(pagerTiltReturnSwitch, 50, 25);
-    lv_obj_align(pagerTiltReturnSwitch, LV_ALIGN_TOP_RIGHT, -8, 42);
-    lv_obj_set_style_bg_color(pagerTiltReturnSwitch, lv_color_hex(0xb4b4b4), LV_PART_MAIN);
-    lv_obj_set_style_border_width(pagerTiltReturnSwitch, 2, LV_PART_MAIN);
-    lv_obj_set_style_border_color(pagerTiltReturnSwitch, lv_color_hex(0x606060), LV_PART_MAIN);
-    lv_obj_set_style_bg_color(pagerTiltReturnSwitch, lv_color_white(), LV_PART_KNOB);
-    lv_obj_set_style_bg_color(pagerTiltReturnSwitch, lv_color_hex(0x67ea94), LV_PART_INDICATOR | LV_STATE_CHECKED);
-    lv_obj_set_state(pagerTiltReturnSwitch, LV_STATE_CHECKED, config.display.wake_on_tap_or_motion);
-    lv_obj_add_flag(pagerTiltReturnSwitch, LV_OBJ_FLAG_EVENT_BUBBLE);
-    lv_obj_remove_flag(pagerTiltReturnSwitch, LV_OBJ_FLAG_SCROLLABLE);
-    lv_obj_add_event_cb(pagerTiltReturnSwitch, pagerTiltReturnValueChanged, LV_EVENT_VALUE_CHANGED, nullptr);
-    if (auto *group = lv_obj_get_group(objects.screen_timeout_slider))
-        lv_group_add_obj(group, pagerTiltReturnSwitch);
-    lv_obj_add_event_cb(panel, pagerCancelScreenTimeoutEdit, LV_EVENT_CANCEL, nullptr);
-}
-
-void pagerTimeoutSliderKeyStart(lv_event_t *event)
-{
-    pagerTimeoutSliderDirection = 0;
-    lv_indev_t *indev = lv_indev_active();
-    if (!indev || lv_indev_get_type(indev) != LV_INDEV_TYPE_ENCODER)
-        return;
-
-    const uint32_t key = lv_event_get_key(event);
-    if (key == LV_KEY_RIGHT || key == LV_KEY_UP)
-        pagerTimeoutSliderDirection = 1;
-    else if (key == LV_KEY_LEFT || key == LV_KEY_DOWN)
-        pagerTimeoutSliderDirection = -1;
-}
-
-void pagerTimeoutSliderKeyEnd(lv_event_t *)
-{
-    pagerTimeoutSliderDirection = 0;
-}
-
-void pagerTimeoutSliderValueChanged(lv_event_t *event)
-{
-    lv_obj_t *slider = lv_event_get_target_obj(event);
-    if (!slider)
-        return;
-
-    const int32_t value = lv_slider_get_value(slider);
-    const int32_t direction = pagerTimeoutSliderDirection;
-    if (!direction) {
-        pagerTimeoutSliderLastValue = value;
-        return;
-    }
-
-    pagerTimeoutSliderDirection = 0;
-    const int32_t minimum = lv_slider_get_min_value(slider);
-    const int32_t maximum = lv_slider_get_max_value(slider);
-    int32_t previous = pagerTimeoutSliderLastValue;
-    if (previous < minimum || previous > maximum)
-        previous = value - direction;
-
-    int32_t next = previous + direction * 2;
-    if (next < minimum)
-        next = minimum;
-    else if (next > maximum)
-        next = maximum;
-
-    pagerTimeoutSliderLastValue = next;
-    if (next != value)
-        lv_slider_set_value(slider, next, LV_ANIM_OFF);
-}
-
 bool pagerHasScrollableChatAncestor(lv_obj_t *obj)
 {
     for (lv_obj_t *parent = lv_obj_get_parent(obj); parent && parent != objects.messages_panel;
@@ -1330,22 +1053,6 @@ void tftSetup(void)
     PacketAPI::create(PacketServer::init());
     deviceScreen->init(new PacketClient);
 #if defined(T_LORA_PAGER) && defined(HAS_QZSS_DCR)
-    if (objects.screen_timeout_slider) {
-        pagerTimeoutSliderLastValue = -1;
-        lv_obj_add_event_cb(objects.screen_timeout_slider, pagerTimeoutSliderKeyStart,
-                            static_cast<lv_event_code_t>(LV_EVENT_KEY | LV_EVENT_PREPROCESS), nullptr);
-        lv_obj_add_event_cb(objects.screen_timeout_slider, pagerTimeoutSliderKeyEnd, LV_EVENT_KEY, nullptr);
-        lv_obj_add_event_cb(objects.screen_timeout_slider, pagerTimeoutSliderValueChanged, LV_EVENT_VALUE_CHANGED,
-                            nullptr);
-    }
-    pagerAddTiltReturnSwitch();
-    if (objects.basic_settings_timeout_button)
-        lv_obj_add_event_cb(objects.basic_settings_timeout_button, pagerBeginScreenTimeoutEdit, LV_EVENT_CLICKED, nullptr);
-    if (objects.obj12__ok_button_w)
-        lv_obj_add_event_cb(objects.obj12__ok_button_w, pagerCommitScreenTimeoutEdit, LV_EVENT_CLICKED, nullptr);
-    if (objects.obj12__cancel_button_w)
-        lv_obj_add_event_cb(objects.obj12__cancel_button_w, pagerCancelScreenTimeoutEdit, LV_EVENT_CLICKED, nullptr);
-    pagerApplySettingsLayout();
     if (objects.message_input_area)
     {
         lv_obj_add_event_cb(objects.message_input_area, pagerChatFocused, LV_EVENT_FOCUSED, nullptr);
@@ -1438,12 +1145,6 @@ void tftSetup(void)
 #endif
 
     if (deviceScreen) {
-#if defined(HAS_QZSS_DCR)
-        refreshQzssHomeStatus();
-        if (qzssHomeStatusLabel)
-            lv_obj_add_event_cb(qzssHomeStatusLabel, refreshQzssHomeStatusBeforeDraw, LV_EVENT_DRAW_MAIN_BEGIN,
-                                nullptr);
-#endif
 #if defined(T_LORA_PAGER)
         if (auto *displayDriver = deviceScreen->getDisplayDriver()) {
             displayDriver->setKeyboardBacklightCallbacks(getPagerKeyboardBacklightBrightness,
