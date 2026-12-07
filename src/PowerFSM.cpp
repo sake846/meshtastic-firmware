@@ -16,6 +16,9 @@
 #include "configuration.h"
 #include "graphics/Screen.h"
 #include "input/ButtonHelper.h"
+#if defined(T_LORA_PAGER)
+#include "input/cardKbI2cImpl.h"
+#endif
 #include "main.h"
 #include "modules/StatusLEDModule.h"
 #include "sleep.h"
@@ -83,6 +86,10 @@ static void t5BacklightWakeFromSleep() {}
 
 static void screenOffForTimeout()
 {
+#if defined(T_LORA_PAGER)
+    if (cardKbI2cImpl)
+        cardKbI2cImpl->toggleBacklight(false);
+#endif
 #ifdef T5_S3_EPAPER_PRO
     t5BacklightSetForcedByTimeout(true);
     t5TouchSetForcedByTimeout(true);

@@ -64,26 +64,13 @@ void BHI260APSensor::processGravityVector(float x, float y, float z)
     }
 }
 
-void BHI260APSensor::setTiltWakeEnabled(bool enabled)
+void BHI260APSensor::setTiltWakeEnabled(bool)
 {
     constexpr uint8_t gravityVector = static_cast<uint8_t>(BoschSensorID::GRAVITY_VECTOR_WAKE_UP);
-    if (enabled == tiltWakeReady)
-        return;
-
-    if (enabled) {
-        gravityScale = sensor.getScaling(gravityVector);
-        tiltWakeReady = sensor.onResultEvent(gravityVector, onGravityVector, this) &&
-                        sensor.configure(gravityVector, 25.0f, 1000);
-        if (!tiltWakeReady) {
-            sensor.removeResultEvent(gravityVector, onGravityVector);
-            LOG_WARN("BHI260AP gravity stream unavailable, tilt wake disabled");
-        }
-    } else {
-        sensor.removeResultEvent(gravityVector, onGravityVector);
-        sensor.configure(gravityVector, 0, 0);
-        tiltWakeReady = false;
-        hasTiltReference = false;
-    }
+    sensor.removeResultEvent(gravityVector, onGravityVector);
+    sensor.configure(gravityVector, 0, 0);
+    tiltWakeReady = false;
+    hasTiltReference = false;
 }
 #endif
 // https://github.com/lewisxhe/SensorLib/blob/master/examples/Sensors/IMU/BHI260AP_InterruptSettings/BHI260AP_InterruptSettings.ino
