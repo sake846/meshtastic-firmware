@@ -9,6 +9,7 @@
 <p>
   <a href="https://meshtastic.org/">Meshtastic 公式サイト</a> ·
   <a href="https://meshtastic.org/docs/">公式ドキュメント</a> ·
+  <a href="https://sake846.io/meshtastic/">Web Flasher</a> ·
   <a href="https://github.com/meshtastic/firmware">フォーク元</a>
 </p>
 
@@ -106,12 +107,12 @@ Pager ではホーム画面の GPS 情報の下に、受信機、衛星数、直
 
 `Settings` タブでは次の項目も設定できます。
 
-| 用途                             | 項目と操作                                                                                                                                                       |
-| -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 時刻を日本時間で表示する         | `Timezone` を開き、選択欄で `Japan (UTC+9)` を選んで `OK` を押します。衛星から直接受信した通報の発表時刻なども、変換できる場合は端末のタイムゾーンで表示します。 |
-| 画面を明るくする                 | `Screen Brightness` を開き、スライダーを選択します。ロータリーを押して調整に入り、回して明るさを変え、もう一度押して項目選択に戻ります。`OK` で確定します。      |
-| 画面が消えるまでの時間を変える   | `Screen Timeout` を開き、スライダーで時間を調整して `OK` を押します。                                                                                            |
-| キーボードの照明を点灯・消灯する | `Screen Brightness` 内の `Keyboard Backlight` を切り替えて `OK` を押します。通常の操作中は `SYM` を押してから Enter を押しても切り替えられます。                 |
+| 用途                           | 項目と操作                                                                                                                                                            |
+| ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 時刻を日本時間で表示する       | `Timezone` を開き、選択欄で `Japan (UTC+9)` を選んで `OK` を押します。衛星から直接受信した通報の発表時刻なども、変換できる場合は端末のタイムゾーンで表示します。      |
+| 画面を明るくする               | `Screen Brightness` を開き、スライダーを選択します。ロータリーを押して調整に入り、回して明るさを変え、もう一度押して項目選択に戻ります。`OK` で確定します。           |
+| 画面が消えるまでの時間を変える | `Screen Timeout` を開き、スライダーで時間を調整して `OK` を押します。同じ画面の `Tilt to wake` で、画面が消えているときに本体を傾けて点灯する機能を切り替えられます。 |
+| キーボードの照明を調整する     | `Screen Brightness` 内の `Keyboard Backlight` スライダーで明るさを調整し、`OK` を押します。通常の操作中は `SYM` を押してから Enter を押して点灯・消灯できます。       |
 
 ### チャットの閲覧と送信
 
@@ -160,13 +161,15 @@ Pager ではホーム画面の GPS 情報の下に、受信機、衛星数、直
 
 ## ビルドと書き込み
 
-Git と PlatformIO を用意し、このフォークの `dev-qzss-l1s` ブランチで機種に合った環境を選びます。公式 Web Flasher は公式リリース用です。このブランチの機能を使うには、このリポジトリからビルドしたファームウェアを書き込みます。 [Meshtastic 公式ビルド手順](https://meshtastic.org/docs/development/firmware/build/)
+このフォークの機能を使うには、`dev-qzss-l1s` ブランチから対象機種向けにビルドしたファームウェアが必要です。ESP32 系の Pager と T-Deck には、[Web Flasher](https://sake846.io/meshtastic/) または PlatformIO で書き込めます。Web Flasher はファームウェアファイルを別途用意して使います。 [Meshtastic 公式ビルド手順](https://meshtastic.org/docs/development/firmware/build/)
 
 | 機種                       | PlatformIO 環境   |
 | -------------------------- | ----------------- |
 | LILYGO T-LoRa Pager（MUI） | `tlora-pager-tft` |
 | LILYGO T-Deck（MUI）       | `t-deck-tft`      |
 | LILYGO T-Impulse Plus      | `t-impulse-plus`  |
+
+T-Impulse Plus は nRF52 系のため、この ESP32 用 Web Flasher には対応していません。
 
 ### Pager の MUI 版をビルドする
 
@@ -176,6 +179,15 @@ cd meshtastic-firmware
 git submodule update --init
 pio run -e tlora-pager-tft
 ```
+
+### Web Flasher で書き込む
+
+1. 上記の手順などで対象機種のファームウェアを用意します。Pager のビルドでは `.pio/build/tlora-pager-tft/firmware.factory.bin` が生成されます。
+2. パソコンの Chrome または Edge で [Web Flasher](https://sake846.io/meshtastic/) を開き、データ通信対応の USB ケーブルで端末を接続します。
+3. `ファイルを選択` から対象機種の `firmware.factory.bin` を選びます。ファイル一覧で対象と書き込みオフセット `0x0` を確認します。
+4. `ポート選択` で端末を選び、`フラッシュ書き込み開始` を押します。完了後、端末が起動することを確認します。
+
+`Erase All` を選ぶと端末の設定が消去されます。既存の設定が必要な場合は事前にバックアップしてください。ZIP も読み込めますが、複数のファームウェアが含まれる場合は対象外のファイルを一覧から取り除き、機種とオフセットを確認してください。
 
 ### USB で Pager に書き込む
 
