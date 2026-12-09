@@ -1873,6 +1873,16 @@ void GPS::down()
         scheduling.informGotLock();
     else
         scheduling.informSearchFailed();
+
+#ifdef TRACKER_T1000_E
+    if (gnssModel == GNSS_MODEL_AG3335 &&
+        config.position.gps_mode == meshtastic_Config_PositionConfig_GpsMode_ENABLED && !config.position.fixed_position) {
+        scheduling.informSearching();
+        setPowerState(GPS_ACTIVE);
+        return;
+    }
+#endif
+
     uint32_t predictedSearchDuration = scheduling.predictedSearchDurationMs();
     uint32_t sleepTime = scheduling.msUntilNextSearch();
     uint32_t updateInterval = Default::getConfiguredOrDefaultMs(config.position.gps_update_interval);
