@@ -2149,23 +2149,28 @@ void menuHandler::qzssDcrToggleMenu()
         {"", OptionsAction::Select, true},
         {"", OptionsAction::Select, false},
     };
-    options[1].label = QzssDcr::isEnabled() ? "L1S Reception: On" : "L1S Reception: Off";
-    options[2].label = QzssDcr::isForwardingEnabled() ? "LoRa Forwarding: On" : "LoRa Forwarding: Off";
+    const bool showReception = gps && gps->supportsL1sReception();
+    options[1] = {QzssDcr::isEnabled() ? "L1S Reception: On" : "L1S Reception: Off", OptionsAction::Select, true};
+    options[showReception ? 2 : 1] = {QzssDcr::isForwardingEnabled() ? "LoRa Forwarding: On" : "LoRa Forwarding: Off",
+                                      OptionsAction::Select, false};
     constexpr size_t optionCount = sizeof(options) / sizeof(options[0]);
     static std::array<const char *, optionCount> labels{};
 
     auto bannerOptions = createStaticBannerOptions("QZSS", options, labels, [](const MenuOption<bool> &option, int) {
-            if (option.action == OptionsAction::Back) {
-                menuQueue = PositionBaseMenu;
+        if (option.action == OptionsAction::Back) {
+            menuQueue = PositionBaseMenu;
         } else {
-            if (option.value)
-                QzssDcr::setReceptionEnabled(!QzssDcr::isEnabled());
-            else
+            if (option.value) {
+                if (gps && gps->supportsL1sReception())
+                    QzssDcr::setReceptionEnabled(!QzssDcr::isEnabled());
+            } else {
                 QzssDcr::setForwardingEnabled(!QzssDcr::isForwardingEnabled());
+            }
             menuQueue = QzssDcrToggleMenu;
         }
         screen->runNow();
     });
+    bannerOptions.optionsCount = showReception ? 3 : 2;
     screen->showOverlayBanner(bannerOptions);
 }
 #endif

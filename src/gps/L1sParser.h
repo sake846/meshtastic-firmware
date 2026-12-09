@@ -85,11 +85,11 @@ class Parser
                 std::memcpy(message.data, frame + 14, sizeof(message.data));
                 message.complete = true;
                 if (!loggedFirstFrame) {
-                    LOG_INFO("T1000-E QZSS L1S reception active (MT%u PRN%u)", static_cast<unsigned>(frame[7]),
+                    LOG_INFO("AG3335 QZSS L1S reception active (MT%u PRN%u)", static_cast<unsigned>(frame[7]),
                              static_cast<unsigned>(frame[6]));
                     loggedFirstFrame = true;
                 } else {
-                    LOG_DEBUG_GPS("T1000-E QZSS L1S frame MT%u PRN%u", static_cast<unsigned>(frame[7]),
+                    LOG_DEBUG_GPS("AG3335 QZSS L1S frame MT%u PRN%u", static_cast<unsigned>(frame[7]),
                                   static_cast<unsigned>(frame[6]));
                 }
             }

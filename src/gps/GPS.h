@@ -9,6 +9,9 @@
 #include "GpioLogic.h"
 #include "NmeaTimeEstimator.h"
 #include "Observer.h"
+#if defined(HAS_QZSS_DCR)
+#include "QzqsmParser.h"
+#endif
 #if GPS_PPS_DISCIPLINE
 #include "PpsDiscipline.h"
 #endif
@@ -140,6 +143,7 @@ class GPS : private concurrency::OSThread
     void toggleGpsMode();
 
 #if defined(HAS_QZSS_DCR)
+    bool supportsL1sReception() const { return l1sReceptionSupported.load(); }
     void setQzssDcrEnabled(bool enabled);
 #endif
 #if defined(T_DECK) || defined(T_LORA_PAGER)
@@ -312,12 +316,20 @@ class GPS : private concurrency::OSThread
     uint8_t m10CommandIndex = 0;
     UbxAck m10Ack;
     bool continueM10Setup();
+#if defined(HAS_QZSS_DCR) || defined(T_DECK) || defined(T_LORA_PAGER)
+    bool respondsAsM10();
+#endif
 #if defined(T_DECK) || defined(T_LORA_PAGER)
     bool probeM10AtBaud(int serialSpeed);
     void resetM10Configuration();
 #endif
 
 #if defined(HAS_QZSS_DCR)
+    bool isL1sReceptionActive() const;
+    bool configureAt6668Qzss(bool enabled);
+    bool configureAg3335Qzss(bool enabled);
+    Qzqsm::Parser qzqsmParser;
+    std::atomic<bool> l1sReceptionSupported{false};
     std::atomic<bool> qzssDcrConfigPending{false};
     std::atomic<uint8_t> qzssDcrConfigRetries{0};
     bool m10QzssReceptionEnabled = false;

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <cstdint>
 
 struct _meshtastic_MeshPacket;
@@ -23,7 +24,7 @@ struct SatelliteReceptionStatus {
     bool hasL1S;
 };
 
-enum class DiagnosticSource : uint8_t { UbloxM10, AirohaAg3335 };
+enum class DiagnosticSource : uint8_t { UbloxM10, AirohaAg3335, CasicAt6668 };
 
 bool setupChannel();
 void begin();
@@ -43,6 +44,8 @@ void setUbloxM10Detected(bool detected);
 bool setEnabled(bool enabled);
 void setReceptionEnabled(bool enabled);
 void handleAirohaL1sMessage(uint8_t prn, uint8_t messageType, const uint8_t *data);
+void handleQzqsmMessage(uint8_t satelliteId, const uint8_t *frame, std::size_t length);
+void recordQzqsmParseError(bool checksumError);
 void reset();
 bool beginReceiveBatch();
 bool consumeByte(uint8_t byte);

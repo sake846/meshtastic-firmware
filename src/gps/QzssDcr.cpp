@@ -164,6 +164,13 @@ uint32_t l1sPreambleRejects = 0;
 uint32_t l1sPreambleMatches = 0;
 uint32_t l1sCrcRejects = 0;
 uint32_t l1sCrcMatches = 0;
+uint32_t qzqsmSentences = 0;
+uint32_t qzqsmChecksumErrors = 0;
+uint32_t qzqsmFormatErrors = 0;
+uint32_t qzqsmPreambleRejects = 0;
+uint32_t qzqsmPreambleMatches = 0;
+uint32_t qzqsmCrcRejects = 0;
+uint32_t qzqsmCrcMatches = 0;
 uint32_t l1sMessageTypeCounts[64] = {};
 uint32_t l1sFramesBySatellite[MAX_MICHIBIKI_SV_ID] = {};
 uint32_t lastValidL1SMs = 0;
@@ -3418,6 +3425,46 @@ void handleAirohaL1sMessage(uint8_t prn, uint8_t messageType, const uint8_t *dat
         processAirohaL1sMessage(prn, messageType, data);
 }
 
+void handleQzqsmMessage(uint8_t satelliteId, const uint8_t *frame, std::size_t length)
+{
+    ++qzqsmSentences;
+    if (!frame || length != 32) {
+        ++qzqsmFormatErrors;
+        return;
+    }
+
+    uint8_t svId = 0;
+    if (satelliteId <= 10)
+        svId = satelliteId == 0 ? 10 : satelliteId;
+    else if (satelliteId >= 55)
+        svId = static_cast<uint8_t>(satelliteId - 54);
+    if (svId == 0 || svId > MAX_MICHIBIKI_SV_ID) {
+        ++qzqsmFormatErrors;
+        return;
+    }
+
+    const uint8_t preamble = frame[0];
+    if (preamble != L1S_PREAMBLES[0] && preamble != L1S_PREAMBLES[1] && preamble != L1S_PREAMBLES[2]) {
+        ++qzqsmPreambleRejects;
+        return;
+    }
+    ++qzqsmPreambleMatches;
+    if (crc24q(frame) != getBits(frame, 226, 24)) {
+        ++qzqsmCrcRejects;
+        return;
+    }
+    ++qzqsmCrcMatches;
+    processL1sFrame(frame, svId);
+}
+
+void recordQzqsmParseError(bool checksumError)
+{
+    if (checksumError)
+        ++qzqsmChecksumErrors;
+    else
+        ++qzqsmFormatErrors;
+}
+
 void begin()
 {
     setupChannel();
@@ -3640,6 +3687,12 @@ void logDiagnostics(const char *powerState, DiagnosticSource source)
     if (source == DiagnosticSource::AirohaAg3335) {
         LOG_INFO("QZSS AG3335 2017/30s: frames=%lu valid=%lu invalid=%lu", static_cast<unsigned long>(airoha2017Frames),
                  static_cast<unsigned long>(airoha2017ValidFrames), static_cast<unsigned long>(airoha2017InvalidFrames));
+    } else if (source == DiagnosticSource::CasicAt6668) {
+        LOG_INFO("QZSS AT6668 QZQSM/30s: sentences=%lu badCK=%lu badFormat=%lu PAB=%lu/%lu CRC=%lu/%lu",
+                 static_cast<unsigned long>(qzqsmSentences), static_cast<unsigned long>(qzqsmChecksumErrors),
+                 static_cast<unsigned long>(qzqsmFormatErrors), static_cast<unsigned long>(qzqsmPreambleMatches),
+                 static_cast<unsigned long>(qzqsmPreambleRejects), static_cast<unsigned long>(qzqsmCrcMatches),
+                 static_cast<unsigned long>(qzqsmCrcRejects));
     } else {
         LOG_INFO("QZSS L1S/30s: SFRBX=%lu badCK=%lu large=%lu badLen=%lu "
                  "otherSig=%lu L1S=%lu badWords=%lu "
@@ -3685,7 +3738,7 @@ void logDiagnostics(const char *powerState, DiagnosticSource source)
         const uint32_t validFrames = l1sFramesBySatellite[i];
         const uint8_t svId = i + 1;
         int length;
-        if (source == DiagnosticSource::AirohaAg3335) {
+        if (source != DiagnosticSource::UbloxM10) {
             if (!validFrames)
                 continue;
             length = std::snprintf(satelliteSummary + position, sizeof(satelliteSummary) - position,
@@ -3735,6 +3788,13 @@ void logDiagnostics(const char *powerState, DiagnosticSource source)
     l1sPreambleMatches = 0;
     l1sCrcRejects = 0;
     l1sCrcMatches = 0;
+    qzqsmSentences = 0;
+    qzqsmChecksumErrors = 0;
+    qzqsmFormatErrors = 0;
+    qzqsmPreambleRejects = 0;
+    qzqsmPreambleMatches = 0;
+    qzqsmCrcRejects = 0;
+    qzqsmCrcMatches = 0;
     std::memset(l1sMessageTypeCounts, 0, sizeof(l1sMessageTypeCounts));
     std::memset(l1sFramesBySatellite, 0, sizeof(l1sFramesBySatellite));
     std::memset(qzssSfrbxBySatelliteSignal, 0, sizeof(qzssSfrbxBySatelliteSignal));
