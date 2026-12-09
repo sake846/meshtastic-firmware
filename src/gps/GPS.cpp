@@ -2264,9 +2264,17 @@ int32_t GPS::runOnce()
     }
 
 #if defined(HAS_QZSS_DCR)
-    if (gnssModel == GNSS_MODEL_UBLOX10 && QzssDcr::isEnabled() &&
+    bool qzssDiagnosticsSupported = gnssModel == GNSS_MODEL_UBLOX10;
+    QzssDcr::DiagnosticSource qzssDiagnosticSource = QzssDcr::DiagnosticSource::UbloxM10;
+#ifdef TRACKER_T1000_E
+    if (gnssModel == GNSS_MODEL_AG3335) {
+        qzssDiagnosticsSupported = true;
+        qzssDiagnosticSource = QzssDcr::DiagnosticSource::AirohaAg3335;
+    }
+#endif
+    if (qzssDiagnosticsSupported && QzssDcr::isEnabled() &&
         config.position.gps_mode == meshtastic_Config_PositionConfig_GpsMode_ENABLED)
-        QzssDcr::logDiagnostics(getGPSPowerStateString(powerState));
+        QzssDcr::logDiagnostics(getGPSPowerStateString(powerState), qzssDiagnosticSource);
 #endif
 
     // If we're due for an update, wake the GPS
@@ -3263,6 +3271,8 @@ bool GPS::whileActive()
                     t1000eQzssLastFrame2017Ms = Time::getMillis();
                 }
 #if defined(HAS_QZSS_DCR)
+                if (l1sMessage.frame2017Received && QzssDcr::isEnabled())
+                    QzssDcr::recordAirohaFrame2017(l1sMessage.validFrame2017);
                 if (l1sMessage.complete)
                     QzssDcr::handleAirohaL1sMessage(l1sMessage.prn, l1sMessage.messageType, l1sMessage.data);
 #endif

@@ -23,6 +23,8 @@ struct SatelliteReceptionStatus {
     bool hasL1S;
 };
 
+enum class DiagnosticSource : uint8_t { UbloxM10, AirohaAg3335 };
+
 bool setupChannel();
 void begin();
 bool isEnabled();
@@ -35,7 +37,8 @@ bool getCapturedSatellite(uint8_t &svId, uint8_t *ageSeconds = nullptr);
 bool getSatelliteStatus(SatelliteStatus *satellites, uint8_t &count);
 bool getLastSatelliteCno(uint8_t svId, uint8_t &cno);
 bool getSatelliteReceptionStatus(uint8_t svId, SatelliteReceptionStatus &status);
-void logDiagnostics(const char *powerState);
+void logDiagnostics(const char *powerState, DiagnosticSource source);
+void recordAirohaFrame2017(bool valid);
 void setUbloxM10Detected(bool detected);
 bool setEnabled(bool enabled);
 void setReceptionEnabled(bool enabled);

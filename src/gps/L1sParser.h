@@ -14,6 +14,7 @@ struct Message
     uint8_t messageType = 0;
     uint8_t data[27] = {};
     bool complete = false;
+    bool frame2017Received = false;
     bool validFrame2017 = false;
 };
 
@@ -23,6 +24,7 @@ class Parser
     bool feed(uint8_t value, Message &message)
     {
         message.complete = false;
+        message.frame2017Received = false;
         message.validFrame2017 = false;
         if (frameSize == 0) {
             if (value == 0x04) {
@@ -61,6 +63,7 @@ class Parser
         frame[frameSize++] = value;
 
         if (frameSize == 6 && (frame[5] != 0 || frame[4] > MAX_PAYLOAD_SIZE)) {
+            message.frame2017Received = frame[2] == 0xE1 && frame[3] == 0x07;
             reset();
             return true;
         }
@@ -69,9 +72,10 @@ class Parser
             return true;
 
         const bool validFrame = frame[7 + frame[4]] == 0xAA && frame[8 + frame[4]] == 0x44 && hasValidChecksum();
-        if (validFrame && frame[2] == 0xE1 && frame[3] == 0x07) {
-            message.validFrame2017 = true;
-            if (frame[4] == L1S_PAYLOAD_SIZE && (frame[7] == 43 || frame[7] == 44)) {
+        if (frame[2] == 0xE1 && frame[3] == 0x07) {
+            message.frame2017Received = true;
+            message.validFrame2017 = validFrame;
+            if (validFrame && frame[4] == L1S_PAYLOAD_SIZE && (frame[7] == 43 || frame[7] == 44)) {
                 message.prn = frame[6];
                 message.messageType = frame[7];
                 std::memcpy(message.data, frame + 14, sizeof(message.data));

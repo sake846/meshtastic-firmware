@@ -149,6 +149,9 @@ std::atomic<uint8_t> lastCaptureSvId{0};
 std::atomic<bool> hasSatelliteReport{false};
 std::atomic<uint32_t> lastSatelliteReportMs{0};
 uint32_t lastDiagnosticLogMs = 0;
+uint32_t airoha2017Frames = 0;
+uint32_t airoha2017ValidFrames = 0;
+uint32_t airoha2017InvalidFrames = 0;
 uint32_t sfrbxMessages = 0;
 uint32_t sfrbxChecksumErrors = 0;
 uint32_t sfrbxOversizeMessages = 0;
@@ -3628,21 +3631,26 @@ bool getSatelliteReceptionStatus(uint8_t svId, SatelliteReceptionStatus &status)
     return true;
 }
 
-void logDiagnostics(const char *powerState)
+void logDiagnostics(const char *powerState, DiagnosticSource source)
 {
     const uint32_t now = Time::getMillis();
     if (!Throttle::hasElapsed(lastDiagnosticLogMs, DIAGNOSTIC_LOG_INTERVAL_MS))
         return;
 
-    LOG_INFO("QZSS L1S/30s: SFRBX=%lu badCK=%lu large=%lu badLen=%lu "
-             "otherSig=%lu L1S=%lu badWords=%lu "
-             "PAB=%lu/%lu CRC=%lu/%lu",
-             static_cast<unsigned long>(sfrbxMessages), static_cast<unsigned long>(sfrbxChecksumErrors),
-             static_cast<unsigned long>(sfrbxOversizeMessages), static_cast<unsigned long>(sfrbxLengthErrors),
-             static_cast<unsigned long>(nonL1sSfrbxMessages), static_cast<unsigned long>(l1sSfrbxMessages),
-             static_cast<unsigned long>(l1sWordCountErrors), static_cast<unsigned long>(l1sPreambleMatches),
-             static_cast<unsigned long>(l1sPreambleRejects), static_cast<unsigned long>(l1sCrcMatches),
-             static_cast<unsigned long>(l1sCrcRejects));
+    if (source == DiagnosticSource::AirohaAg3335) {
+        LOG_INFO("QZSS AG3335 2017/30s: frames=%lu valid=%lu invalid=%lu", static_cast<unsigned long>(airoha2017Frames),
+                 static_cast<unsigned long>(airoha2017ValidFrames), static_cast<unsigned long>(airoha2017InvalidFrames));
+    } else {
+        LOG_INFO("QZSS L1S/30s: SFRBX=%lu badCK=%lu large=%lu badLen=%lu "
+                 "otherSig=%lu L1S=%lu badWords=%lu "
+                 "PAB=%lu/%lu CRC=%lu/%lu",
+                 static_cast<unsigned long>(sfrbxMessages), static_cast<unsigned long>(sfrbxChecksumErrors),
+                 static_cast<unsigned long>(sfrbxOversizeMessages), static_cast<unsigned long>(sfrbxLengthErrors),
+                 static_cast<unsigned long>(nonL1sSfrbxMessages), static_cast<unsigned long>(l1sSfrbxMessages),
+                 static_cast<unsigned long>(l1sWordCountErrors), static_cast<unsigned long>(l1sPreambleMatches),
+                 static_cast<unsigned long>(l1sPreambleRejects), static_cast<unsigned long>(l1sCrcMatches),
+                 static_cast<unsigned long>(l1sCrcRejects));
+    }
 
     char messageTypeSummary[128] = {};
     size_t messageTypePosition = 0;
@@ -3674,22 +3682,29 @@ void logDiagnostics(const char *powerState)
     const bool satelliteReportFresh = hasSatelliteReport.load() &&
                                       !Throttle::hasElapsed(lastSatelliteReportMs.load(), 5000);
     for (uint8_t i = 0; i < MAX_MICHIBIKI_SV_ID; ++i) {
-        const uint8_t cno = satelliteReportFresh ? diagnosticQzssCno[i].load() : 0;
-        const uint32_t l1caMessages = qzssSfrbxBySatelliteSignal[i][QZSS_L1CA_SIG_ID];
-        const uint32_t l1sMessages = qzssSfrbxBySatelliteSignal[i][QZSS_L1S_SIG_ID];
         const uint32_t validFrames = l1sFramesBySatellite[i];
-        if (!cno && !l1caMessages && !l1sMessages && !validFrames)
-            continue;
-        char cnoText[4] = "-";
-        if (cno)
-            std::snprintf(cnoText, sizeof(cnoText), "%u", static_cast<unsigned>(cno));
         const uint8_t svId = i + 1;
-        const int length = std::snprintf(satelliteSummary + position, sizeof(satelliteSummary) - position,
-                                         "%sSV%u C/N0=%s L1CA=%lu L1S=%lu ok=%lu", position ? ", " : "",
-                                         static_cast<unsigned>(192 + svId), cnoText,
-                                         static_cast<unsigned long>(l1caMessages),
-                                         static_cast<unsigned long>(l1sMessages),
-                                         static_cast<unsigned long>(validFrames));
+        int length;
+        if (source == DiagnosticSource::AirohaAg3335) {
+            if (!validFrames)
+                continue;
+            length = std::snprintf(satelliteSummary + position, sizeof(satelliteSummary) - position,
+                                   "%sSV%u MT43/44=%lu", position ? ", " : "", static_cast<unsigned>(192 + svId),
+                                   static_cast<unsigned long>(validFrames));
+        } else {
+            const uint8_t cno = satelliteReportFresh ? diagnosticQzssCno[i].load() : 0;
+            const uint32_t l1caMessages = qzssSfrbxBySatelliteSignal[i][QZSS_L1CA_SIG_ID];
+            const uint32_t l1sMessages = qzssSfrbxBySatelliteSignal[i][QZSS_L1S_SIG_ID];
+            if (!cno && !l1caMessages && !l1sMessages && !validFrames)
+                continue;
+            char cnoText[4] = "-";
+            if (cno)
+                std::snprintf(cnoText, sizeof(cnoText), "%u", static_cast<unsigned>(cno));
+            length = std::snprintf(satelliteSummary + position, sizeof(satelliteSummary) - position,
+                                   "%sSV%u C/N0=%s L1CA=%lu L1S=%lu ok=%lu", position ? ", " : "",
+                                   static_cast<unsigned>(192 + svId), cnoText, static_cast<unsigned long>(l1caMessages),
+                                   static_cast<unsigned long>(l1sMessages), static_cast<unsigned long>(validFrames));
+        }
         if (length < 0 || static_cast<size_t>(length) >= sizeof(satelliteSummary) - position)
             break;
         position += static_cast<size_t>(length);
@@ -3706,6 +3721,9 @@ void logDiagnostics(const char *powerState)
     LOG_INFO("QZSS sats: %s; lastL1S=%s lastMT43/44=%s pwr=%s", satelliteSummary, lastL1SAge, lastMtAge, powerState);
 
     lastDiagnosticLogMs = now;
+    airoha2017Frames = 0;
+    airoha2017ValidFrames = 0;
+    airoha2017InvalidFrames = 0;
     sfrbxMessages = 0;
     sfrbxChecksumErrors = 0;
     sfrbxOversizeMessages = 0;
@@ -3720,6 +3738,15 @@ void logDiagnostics(const char *powerState)
     std::memset(l1sMessageTypeCounts, 0, sizeof(l1sMessageTypeCounts));
     std::memset(l1sFramesBySatellite, 0, sizeof(l1sFramesBySatellite));
     std::memset(qzssSfrbxBySatelliteSignal, 0, sizeof(qzssSfrbxBySatelliteSignal));
+}
+
+void recordAirohaFrame2017(bool valid)
+{
+    ++airoha2017Frames;
+    if (valid)
+        ++airoha2017ValidFrames;
+    else
+        ++airoha2017InvalidFrames;
 }
 
 void setUbloxM10Detected(bool detected)
