@@ -29,6 +29,9 @@
 #include "SafeFile.h"
 #include "cas.h"
 #include "ubx.h"
+#ifdef TRACKER_T1000_E
+#include "L1sParser.h"
+#endif
 
 #ifdef ARCH_PORTDUINO
 #include "GpsdSerial.h"
@@ -112,6 +115,13 @@ HardwareSerial *GPS::_serial_gps = nullptr;
 std::unique_ptr<GPS> gps = nullptr;
 
 static GPSUpdateScheduling scheduling;
+
+#ifdef TRACKER_T1000_E
+static QzssL1s::Parser qzssL1sParser;
+static bool t1000eQzssSleepLocked;
+static bool t1000eQzssSleepLockPending;
+static uint32_t t1000eQzssWakeStartedMs;
+#endif
 
 // A board can share one pin between an L76K standby and an Airoha RTC_INT (ThinkNode M5 v1.0/v2.0).
 #if defined(PIN_GPS_STANDBY) && defined(GPS_RTC_INT) && PIN_GPS_STANDBY == GPS_RTC_INT
@@ -1390,6 +1400,20 @@ bool GPS::setup()
             delay(250);
         } else if (IS_ONE_OF(gnssModel, GNSS_MODEL_AG3335, GNSS_MODEL_AG3352)) {
 
+#ifdef TRACKER_T1000_E
+            if (gnssModel == GNSS_MODEL_AG3335) {
+                const bool useNavic = config.lora.region == meshtastic_Config_LoRaConfig_RegionCode_IN ||
+                                      config.lora.region == meshtastic_Config_LoRaConfig_RegionCode_NP_865;
+                _serial_gps->write(useNavic ? "$PAIR066,1,0,1,0,1,1*3A\r\n" : "$PAIR066,1,1,1,1,1,0*3B\r\n");
+                delay(1800);
+                clearBuffer();
+                _serial_gps->write("$PAIR410,0*23\r\n"); // Disable SBAS; use QZSS SLAS for differential correction.
+                delay(100);
+                _serial_gps->write("$PAIR420,1*21\r\n"); // Enable SLAS.
+                delay(100);
+                _serial_gps->write("$PAIR400,3*21\r\n"); // Select SLAS as the differential correction source.
+            } else
+#endif
             if (config.lora.region == meshtastic_Config_LoRaConfig_RegionCode_IN ||
                 config.lora.region == meshtastic_Config_LoRaConfig_RegionCode_NP_865) {
                 _serial_gps->write("$PAIR066,1,0,1,0,0,1*3B\r\n"); // Enable GPS+GALILEO+NAVIC
@@ -1547,6 +1571,17 @@ void GPS::setPowerState(GPSPowerState newState, uint32_t sleepTime)
     GPSPowerState oldState = powerState;
     powerState = newState;
     LOG_INFO("GPS power state %s -> %s", getGPSPowerStateString(oldState), getGPSPowerStateString(newState));
+#ifdef TRACKER_T1000_E
+    if (newState != GPS_ACTIVE) {
+        t1000eQzssSleepLockPending = false;
+        if (t1000eQzssSleepLocked && _serial_gps && gnssModel == GNSS_MODEL_AG3335) {
+            _serial_gps->write("$PAIR382,0*2F\r\n");
+            _serial_gps->flush();
+            digitalWrite(GPS_SLEEP_INT, HIGH);
+            t1000eQzssSleepLocked = false;
+        }
+    }
+#endif
 #if GPS_PPS_DISCIPLINE
     if (newState != GPS_ACTIVE) {
         disarmPps(0);     // no pulses while it sleeps; burst again once it wakes with a fix
@@ -2117,6 +2152,25 @@ int32_t GPS::runOnce()
             qzssDcrConfigRetries.store(0);
             qzssDcrConfigPending.store(false);
             return 750;
+        }
+    }
+#endif
+
+#ifdef TRACKER_T1000_E
+    const bool t1000eQzssReceptionEnabled = gnssModel == GNSS_MODEL_AG3335 &&
+                                            config.position.gps_mode == meshtastic_Config_PositionConfig_GpsMode_ENABLED &&
+                                            !config.position.fixed_position;
+    if (t1000eQzssReceptionEnabled && powerState == GPS_ACTIVE) {
+        if (!t1000eQzssSleepLocked && !t1000eQzssSleepLockPending) {
+            t1000eQzssSleepLockPending = true;
+            t1000eQzssWakeStartedMs = Time::getMillis();
+        }
+        if (t1000eQzssSleepLockPending && Throttle::hasElapsed(t1000eQzssWakeStartedMs, 150)) {
+            digitalWrite(GPS_SLEEP_INT, LOW);
+            _serial_gps->write("$PAIR382,1*2E\r\n");
+            _serial_gps->flush();
+            t1000eQzssSleepLockPending = false;
+            t1000eQzssSleepLocked = true;
         }
     }
 #endif
@@ -3136,6 +3190,15 @@ bool GPS::whileActive()
                 const int c = batch[i];
 #else
                 const int c = singleByte;
+#endif
+#ifdef TRACKER_T1000_E
+            if (gnssModel == GNSS_MODEL_AG3335 &&
+                config.position.gps_mode == meshtastic_Config_PositionConfig_GpsMode_ENABLED &&
+                !config.position.fixed_position &&
+                qzssL1sParser.feed(static_cast<uint8_t>(c))) {
+                charsInBuf = 0;
+                continue;
+            }
 #endif
                 UBXscratch[charsInBuf] = c;
 #if GPS_DEBUG
