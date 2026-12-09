@@ -138,7 +138,7 @@ bool hasNodeHeardUpdate = false;
 
 uint8_t channelIndex = NO_CHANNEL;
 std::atomic<bool> enabled{true};
-std::atomic<bool> forwardingEnabled{false};
+std::atomic<bool> forwardingEnabled{true};
 std::atomic<bool> cancelForwarding{false};
 std::atomic<bool> m10Detected{false};
 std::atomic<bool> settingsLoaded{false};
@@ -208,7 +208,7 @@ void loadSettings()
     if (bytesRead == sizeof(record) && record.magic == SETTINGS_MAGIC && record.reserved == 0 &&
         ((record.version == 1 && record.forwarding == 0) || record.version == SETTINGS_VERSION)) {
         enabled.store(record.enabled != 0);
-        forwardingEnabled.store(record.forwarding == 1);
+        forwardingEnabled.store(record.version == 1 || record.forwarding == 1);
     }
 #endif
 }
@@ -3170,46 +3170,8 @@ int32_t ForwardingThread::runOnce()
     return 25;
 }
 
-void publishFrame(const uint8_t *payload)
+void processL1sFrame(const uint8_t *frame, uint8_t svId)
 {
-    if (payload[0] == 5) {
-        const uint8_t svId = payload[1];
-        const uint8_t sigId = payload[2];
-        if (svId > 0 && svId <= MAX_MICHIBIKI_SV_ID && sigId <= QZSS_L1S_SIG_ID)
-            ++qzssSfrbxBySatelliteSignal[svId - 1][sigId];
-    }
-
-    if (payload[0] != 5 || payload[2] != 1) {
-        ++nonL1sSfrbxMessages;
-        return;
-    }
-    ++l1sSfrbxMessages;
-    if (payload[4] != 8 && payload[4] != 9) {
-        ++l1sWordCountErrors;
-        return;
-    }
-    const uint8_t svId = payload[1];
-
-    uint8_t frame[32];
-    for (uint8_t word = 0; word < 8; ++word) {
-        const uint8_t offset = 8 + word * 4;
-        frame[word * 4] = payload[offset + 3];
-        frame[word * 4 + 1] = payload[offset + 2];
-        frame[word * 4 + 2] = payload[offset + 1];
-        frame[word * 4 + 3] = payload[offset];
-    }
-
-    const uint8_t preamble = frame[0];
-    if (preamble != L1S_PREAMBLES[0] && preamble != L1S_PREAMBLES[1] && preamble != L1S_PREAMBLES[2]) {
-        ++l1sPreambleRejects;
-        return;
-    }
-    ++l1sPreambleMatches;
-    if (crc24q(frame) != getBits(frame, 226, 24)) {
-        ++l1sCrcRejects;
-        return;
-    }
-    ++l1sCrcMatches;
     const uint32_t now = Time::getMillis();
     lastValidL1SMs = now;
     hasValidL1S = true;
@@ -3229,18 +3191,16 @@ void publishFrame(const uint8_t *payload)
     hasCapturedSatellite.store(true);
 
     ++l1sMessageTypeCounts[messageType];
-    if (messageType == 63)
-        return;
-    if (messageType != 43 && messageType != 44)
+    if (messageType == 63 || (messageType != 43 && messageType != 44))
         return;
 
     static constexpr char hexDigits[] = "0123456789ABCDEF";
-    char rawFrameHex[sizeof(frame) * 3] = {};
-    for (size_t i = 0; i < sizeof(frame); ++i) {
+    char rawFrameHex[32 * 3] = {};
+    for (size_t i = 0; i < 32; ++i) {
         const size_t position = i * 3;
         rawFrameHex[position] = hexDigits[frame[i] >> 4];
         rawFrameHex[position + 1] = hexDigits[frame[i] & 0x0F];
-        if (i + 1 < sizeof(frame))
+        if (i + 1 < 32)
             rawFrameHex[position + 2] = ' ';
     }
     LOG_INFO("QZSS MT%u SV%u raw: %s", static_cast<unsigned>(messageType),
@@ -3325,6 +3285,81 @@ void publishFrame(const uint8_t *payload)
     saveRecentCache();
 }
 
+void publishFrame(const uint8_t *payload)
+{
+    if (payload[0] == 5) {
+        const uint8_t svId = payload[1];
+        const uint8_t sigId = payload[2];
+        if (svId > 0 && svId <= MAX_MICHIBIKI_SV_ID && sigId <= QZSS_L1S_SIG_ID)
+            ++qzssSfrbxBySatelliteSignal[svId - 1][sigId];
+    }
+
+    if (payload[0] != 5 || payload[2] != 1) {
+        ++nonL1sSfrbxMessages;
+        return;
+    }
+    ++l1sSfrbxMessages;
+    if (payload[4] != 8 && payload[4] != 9) {
+        ++l1sWordCountErrors;
+        return;
+    }
+    const uint8_t svId = payload[1];
+
+    uint8_t frame[32];
+    for (uint8_t word = 0; word < 8; ++word) {
+        const uint8_t offset = 8 + word * 4;
+        frame[word * 4] = payload[offset + 3];
+        frame[word * 4 + 1] = payload[offset + 2];
+        frame[word * 4 + 2] = payload[offset + 1];
+        frame[word * 4 + 3] = payload[offset];
+    }
+
+    const uint8_t preamble = frame[0];
+    if (preamble != L1S_PREAMBLES[0] && preamble != L1S_PREAMBLES[1] && preamble != L1S_PREAMBLES[2]) {
+        ++l1sPreambleRejects;
+        return;
+    }
+    ++l1sPreambleMatches;
+    if (crc24q(frame) != getBits(frame, 226, 24)) {
+        ++l1sCrcRejects;
+        return;
+    }
+    ++l1sCrcMatches;
+    processL1sFrame(frame, svId);
+}
+
+void setFrameBit(uint8_t *frame, uint16_t bit, uint8_t value)
+{
+    if (value)
+        frame[bit / 8] |= static_cast<uint8_t>(1U << (7 - bit % 8));
+}
+
+void processAirohaL1sMessage(uint8_t prn, uint8_t messageType, const uint8_t *data)
+{
+    if (!data || (messageType != 43 && messageType != 44))
+        return;
+    uint8_t svId = prn;
+    if (prn >= 183 && prn <= 192)
+        svId = static_cast<uint8_t>(prn - 182);
+    else if (prn >= 193 && prn <= 202)
+        svId = static_cast<uint8_t>(prn - 192);
+    if (svId == 0 || svId > MAX_MICHIBIKI_SV_ID)
+        return;
+
+    uint8_t frame[32] = {};
+    frame[0] = L1S_PREAMBLES[0];
+    for (uint8_t bit = 0; bit < 6; ++bit)
+        setFrameBit(frame, 8 + bit, static_cast<uint8_t>((messageType >> (5 - bit)) & 1));
+    for (uint16_t bit = 0; bit < 212; ++bit)
+        setFrameBit(frame, 14 + bit, static_cast<uint8_t>((data[bit / 8] >> (7 - bit % 8)) & 1));
+
+    // AG3335 separates the L1S metadata from the 212-bit payload; rebuild the frame used by the shared DCR decoder.
+    const uint32_t crc = crc24q(frame);
+    for (uint8_t bit = 0; bit < 24; ++bit)
+        setFrameBit(frame, 226 + bit, static_cast<uint8_t>((crc >> (23 - bit)) & 1));
+    processL1sFrame(frame, svId);
+}
+
 void processUbxMessage()
 {
     if (parser.messageClass == 0x02 && parser.messageId == 0x13) {
@@ -3373,6 +3408,12 @@ void processUbxMessage()
 
 }
 } // namespace
+
+void handleAirohaL1sMessage(uint8_t prn, uint8_t messageType, const uint8_t *data)
+{
+    if (isEnabled())
+        processAirohaL1sMessage(prn, messageType, data);
+}
 
 void begin()
 {

@@ -39,6 +39,7 @@ void logDiagnostics(const char *powerState);
 void setUbloxM10Detected(bool detected);
 bool setEnabled(bool enabled);
 void setReceptionEnabled(bool enabled);
+void handleAirohaL1sMessage(uint8_t prn, uint8_t messageType, const uint8_t *data);
 void reset();
 bool beginReceiveBatch();
 bool consumeByte(uint8_t byte);

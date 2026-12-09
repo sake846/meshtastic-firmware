@@ -2,16 +2,28 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 
 #include "GPSLog.h"
 
 namespace QzssL1s
 {
+struct Message
+{
+    uint8_t prn = 0;
+    uint8_t messageType = 0;
+    uint8_t data[27] = {};
+    bool complete = false;
+    bool validFrame2017 = false;
+};
+
 class Parser
 {
   public:
-    bool feed(uint8_t value)
+    bool feed(uint8_t value, Message &message)
     {
+        message.complete = false;
+        message.validFrame2017 = false;
         if (frameSize == 0) {
             if (value == 0x04) {
                 frame[frameSize++] = value;
@@ -57,15 +69,21 @@ class Parser
             return true;
 
         const bool validFrame = frame[7 + frame[4]] == 0xAA && frame[8 + frame[4]] == 0x44 && hasValidChecksum();
-        if (validFrame && frame[2] == 0xE1 && frame[3] == 0x07 && frame[4] == L1S_PAYLOAD_SIZE &&
-            (frame[7] == 43 || frame[7] == 44)) {
-            if (!loggedFirstFrame) {
-                LOG_INFO("T1000-E QZSS L1S reception active (MT%u PRN%u)", static_cast<unsigned>(frame[7]),
-                         static_cast<unsigned>(frame[6]));
-                loggedFirstFrame = true;
-            } else {
-                LOG_DEBUG_GPS("T1000-E QZSS L1S frame MT%u PRN%u", static_cast<unsigned>(frame[7]),
-                              static_cast<unsigned>(frame[6]));
+        if (validFrame && frame[2] == 0xE1 && frame[3] == 0x07) {
+            message.validFrame2017 = true;
+            if (frame[4] == L1S_PAYLOAD_SIZE && (frame[7] == 43 || frame[7] == 44)) {
+                message.prn = frame[6];
+                message.messageType = frame[7];
+                std::memcpy(message.data, frame + 14, sizeof(message.data));
+                message.complete = true;
+                if (!loggedFirstFrame) {
+                    LOG_INFO("T1000-E QZSS L1S reception active (MT%u PRN%u)", static_cast<unsigned>(frame[7]),
+                             static_cast<unsigned>(frame[6]));
+                    loggedFirstFrame = true;
+                } else {
+                    LOG_DEBUG_GPS("T1000-E QZSS L1S frame MT%u PRN%u", static_cast<unsigned>(frame[7]),
+                                  static_cast<unsigned>(frame[6]));
+                }
             }
         }
 

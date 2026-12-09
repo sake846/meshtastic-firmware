@@ -121,6 +121,11 @@ static QzssL1s::Parser qzssL1sParser;
 static bool t1000eQzssSleepLocked;
 static bool t1000eQzssSleepLockPending;
 static uint32_t t1000eQzssWakeStartedMs;
+static uint32_t t1000eQzssLastFrame2017Ms;
+static uint32_t t1000eQzssConfigStartedMs;
+static bool t1000eQzssWatchStarted;
+enum class T1000eQzssConfigStage : uint8_t { Idle, WaitConstellation, WaitSbas, WaitSlas, WaitSource, WaitSave };
+static T1000eQzssConfigStage t1000eQzssConfigStage;
 #endif
 
 // A board can share one pin between an L76K standby and an Airoha RTC_INT (ThinkNode M5 v1.0/v2.0).
@@ -1412,6 +1417,8 @@ bool GPS::setup()
                 _serial_gps->write("$PAIR420,1*21\r\n"); // Enable SLAS.
                 delay(100);
                 _serial_gps->write("$PAIR400,3*21\r\n"); // Select SLAS as the differential correction source.
+                LOG_INFO("T1000-E AG3335 QZSS=%s NavIC=%s; SLAS configuration sent", useNavic ? "off" : "on",
+                         useNavic ? "on" : "off");
             } else
 #endif
             if (config.lora.region == meshtastic_Config_LoRaConfig_RegionCode_IN ||
@@ -2179,9 +2186,52 @@ int32_t GPS::runOnce()
             digitalWrite(GPS_SLEEP_INT, LOW);
             _serial_gps->write("$PAIR382,1*2E\r\n");
             _serial_gps->flush();
+            LOG_INFO("T1000-E AG3335 held awake for QZSS reception");
             t1000eQzssSleepLockPending = false;
             t1000eQzssSleepLocked = true;
         }
+
+        if (didSerialInit && _serial_gps) {
+            const uint32_t now = Time::getMillis();
+            if (!t1000eQzssWatchStarted) {
+                t1000eQzssLastFrame2017Ms = now;
+                t1000eQzssWatchStarted = true;
+            }
+
+            if (t1000eQzssConfigStage == T1000eQzssConfigStage::Idle &&
+                Throttle::hasElapsed(t1000eQzssLastFrame2017Ms, 180000)) {
+                const bool useNavic = config.lora.region == meshtastic_Config_LoRaConfig_RegionCode_IN ||
+                                      config.lora.region == meshtastic_Config_LoRaConfig_RegionCode_NP_865;
+                _serial_gps->write(useNavic ? "$PAIR066,1,0,1,0,1,1*3A\r\n" : "$PAIR066,1,1,1,1,1,0*3B\r\n");
+                t1000eQzssConfigStage = T1000eQzssConfigStage::WaitConstellation;
+                t1000eQzssConfigStartedMs = now;
+                LOG_WARN("T1000-E QZSS L1S frame 2017 missing for 3 minutes; reapplying receiver settings");
+            } else if (t1000eQzssConfigStage == T1000eQzssConfigStage::WaitConstellation &&
+                       Throttle::hasElapsed(t1000eQzssConfigStartedMs, 1800)) {
+                _serial_gps->write("$PAIR410,0*23\r\n");
+                t1000eQzssConfigStage = T1000eQzssConfigStage::WaitSbas;
+                t1000eQzssConfigStartedMs = now;
+            } else if (t1000eQzssConfigStage == T1000eQzssConfigStage::WaitSbas &&
+                       Throttle::hasElapsed(t1000eQzssConfigStartedMs, 100)) {
+                _serial_gps->write("$PAIR420,1*21\r\n");
+                t1000eQzssConfigStage = T1000eQzssConfigStage::WaitSlas;
+                t1000eQzssConfigStartedMs = now;
+            } else if (t1000eQzssConfigStage == T1000eQzssConfigStage::WaitSlas &&
+                       Throttle::hasElapsed(t1000eQzssConfigStartedMs, 100)) {
+                _serial_gps->write("$PAIR400,3*21\r\n");
+                t1000eQzssConfigStage = T1000eQzssConfigStage::WaitSource;
+                t1000eQzssConfigStartedMs = now;
+            } else if (t1000eQzssConfigStage == T1000eQzssConfigStage::WaitSource &&
+                       Throttle::hasElapsed(t1000eQzssConfigStartedMs, 250)) {
+                _serial_gps->write("$PAIR513*3D\r\n");
+                t1000eQzssConfigStage = T1000eQzssConfigStage::Idle;
+                t1000eQzssLastFrame2017Ms = now;
+                LOG_INFO("T1000-E QZSS/SLAS receiver settings reapplied");
+            }
+        }
+    } else {
+        t1000eQzssWatchStarted = false;
+        t1000eQzssConfigStage = T1000eQzssConfigStage::Idle;
     }
 #endif
 
@@ -3174,6 +3224,9 @@ bool GPS::whileActive()
     uint8_t pendingCount = 0;
     const uint32_t drainStartCount = nmeaByteCount;
     uint64_t drainEndMs;
+#ifdef TRACKER_T1000_E
+    QzssL1s::Message l1sMessage;
+#endif
 
 #if defined(ARCH_ESP32) && defined(HAS_QZSS_DCR)
     constexpr size_t RX_BATCH_SIZE = 64;
@@ -3205,7 +3258,14 @@ bool GPS::whileActive()
             if (gnssModel == GNSS_MODEL_AG3335 &&
                 config.position.gps_mode == meshtastic_Config_PositionConfig_GpsMode_ENABLED &&
                 !config.position.fixed_position &&
-                qzssL1sParser.feed(static_cast<uint8_t>(c))) {
+                qzssL1sParser.feed(static_cast<uint8_t>(c), l1sMessage)) {
+                if (l1sMessage.validFrame2017) {
+                    t1000eQzssLastFrame2017Ms = Time::getMillis();
+                }
+#if defined(HAS_QZSS_DCR)
+                if (l1sMessage.complete)
+                    QzssDcr::handleAirohaL1sMessage(l1sMessage.prn, l1sMessage.messageType, l1sMessage.data);
+#endif
                 charsInBuf = 0;
                 continue;
             }
