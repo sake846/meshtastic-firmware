@@ -118,14 +118,21 @@ static GPSUpdateScheduling scheduling;
 
 #ifdef TRACKER_T1000_E
 static QzssL1s::Parser qzssL1sParser;
+static constexpr struct {
+    uint16_t delayMs;
+    const char *command;
+} T1000E_QZSS_COMMANDS[] = {
+    {150, "$PAIR382,1*2E\r\n"}, {350, "$PAIR066,1,1,1,1,1,0*3B\r\n"},
+    {2000, "$PAIR410,0*23\r\n"}, {700, "$PAIR420,1*21\r\n"},
+    {800, "$PAIR400,3*21\r\n"}, {800, "$PAIR513*3D\r\n"},
+};
+static constexpr uint32_t T1000E_QZSS_RETRY_MS = 180000;
 static bool t1000eQzssSleepLocked;
-static bool t1000eQzssSleepLockPending;
-static uint32_t t1000eQzssWakeStartedMs;
 static uint32_t t1000eQzssLastFrame2017Ms;
-static uint32_t t1000eQzssConfigStartedMs;
+static uint32_t t1000eQzssStepStartedMs;
 static bool t1000eQzssWatchStarted;
-enum class T1000eQzssConfigStage : uint8_t { Idle, WaitConstellation, WaitSbas, WaitSlas, WaitSource, WaitSave };
-static T1000eQzssConfigStage t1000eQzssConfigStage;
+static size_t t1000eQzssConfigStep;
+static const char *t1000eQzssPendingAck;
 #endif
 
 // A board can share one pin between an L76K standby and an Airoha RTC_INT (ThinkNode M5 v1.0/v2.0).
@@ -1407,18 +1414,7 @@ bool GPS::setup()
 
 #ifdef TRACKER_T1000_E
             if (gnssModel == GNSS_MODEL_AG3335) {
-                const bool useNavic = config.lora.region == meshtastic_Config_LoRaConfig_RegionCode_IN ||
-                                      config.lora.region == meshtastic_Config_LoRaConfig_RegionCode_NP_865;
-                _serial_gps->write(useNavic ? "$PAIR066,1,0,1,0,1,1*3A\r\n" : "$PAIR066,1,1,1,1,1,0*3B\r\n");
-                delay(1800);
-                clearBuffer();
-                _serial_gps->write("$PAIR410,0*23\r\n"); // Disable SBAS; use QZSS SLAS for differential correction.
-                delay(100);
-                _serial_gps->write("$PAIR420,1*21\r\n"); // Enable SLAS.
-                delay(100);
-                _serial_gps->write("$PAIR400,3*21\r\n"); // Select SLAS as the differential correction source.
-                LOG_INFO("T1000-E AG3335 QZSS=%s NavIC=%s; SLAS configuration sent", useNavic ? "off" : "on",
-                         useNavic ? "on" : "off");
+                // Configure the T1000-E after its QZSS setup wakes the receiver.
             } else
 #endif
             if (config.lora.region == meshtastic_Config_LoRaConfig_RegionCode_IN ||
@@ -2178,16 +2174,12 @@ int32_t GPS::runOnce()
                                             config.position.gps_mode == meshtastic_Config_PositionConfig_GpsMode_ENABLED &&
                                             !config.position.fixed_position;
     if (t1000eQzssReceptionEnabled && powerState == GPS_ACTIVE) {
-        if (!t1000eQzssSleepLocked && !t1000eQzssSleepLockPending) {
-            t1000eQzssSleepLockPending = true;
-            t1000eQzssWakeStartedMs = Time::getMillis();
-        }
-        if (t1000eQzssSleepLockPending && Throttle::hasElapsed(t1000eQzssWakeStartedMs, 150)) {
+        if (!t1000eQzssSleepLocked) {
+            airohaPulseRtcInt();
             digitalWrite(GPS_SLEEP_INT, LOW);
             _serial_gps->write("$PAIR382,1*2E\r\n");
             _serial_gps->flush();
             LOG_INFO("T1000-E AG3335 held awake for QZSS reception");
-            t1000eQzssSleepLockPending = false;
             t1000eQzssSleepLocked = true;
         }
 
@@ -2200,6 +2192,10 @@ int32_t GPS::runOnce()
 
             if (t1000eQzssConfigStage == T1000eQzssConfigStage::Idle &&
                 Throttle::hasElapsed(t1000eQzssLastFrame2017Ms, 180000)) {
+                airohaPulseRtcInt();
+                digitalWrite(GPS_SLEEP_INT, LOW);
+                _serial_gps->write("$PAIR382,1*2E\r\n");
+                _serial_gps->flush();
                 const bool useNavic = config.lora.region == meshtastic_Config_LoRaConfig_RegionCode_IN ||
                                       config.lora.region == meshtastic_Config_LoRaConfig_RegionCode_NP_865;
                 _serial_gps->write(useNavic ? "$PAIR066,1,0,1,0,1,1*3A\r\n" : "$PAIR066,1,1,1,1,1,0*3B\r\n");

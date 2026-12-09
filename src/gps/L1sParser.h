@@ -75,9 +75,13 @@ class Parser
         if (frame[2] == 0xE1 && frame[3] == 0x07) {
             message.frame2017Received = true;
             message.validFrame2017 = validFrame;
-            if (validFrame && frame[4] == L1S_PAYLOAD_SIZE && (frame[7] == 43 || frame[7] == 44)) {
+            message.prn = 0;
+            message.messageType = 0;
+            if (validFrame && frame[4] == L1S_PAYLOAD_SIZE) {
                 message.prn = frame[6];
                 message.messageType = frame[7];
+            }
+            if (message.prn != 0 && (message.messageType == 43 || message.messageType == 44)) {
                 std::memcpy(message.data, frame + 14, sizeof(message.data));
                 message.complete = true;
                 if (!loggedFirstFrame) {
