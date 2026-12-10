@@ -75,6 +75,7 @@ typedef enum {
     GNSS_MODEL_LS20031,
     GNSS_MODEL_CM121,
     GNSS_MODEL_LC760CA,
+    GNSS_MODEL_AT6668,
     // Keep GNSS_MODEL_GENERIC_NMEA last: isValidGnssModel() uses it as the exclusive upper bound
     // for values the probe cache is allowed to hold.
     GNSS_MODEL_GENERIC_NMEA // generic NMEA source (e.g. gpsd); skips chip-specific probe and init
@@ -327,6 +328,7 @@ class GPS : private concurrency::OSThread
 #if defined(HAS_QZSS_DCR)
     bool isL1sReceptionActive() const;
     bool configureAt6668Qzss(bool enabled);
+    bool detectAt6668L1s();
     bool configureAg3335Qzss(bool enabled);
     Qzqsm::Parser qzqsmParser;
     std::atomic<bool> l1sReceptionSupported{false};
@@ -379,7 +381,8 @@ class GPS : private concurrency::OSThread
      * first call consumes the reply and every later one waits out its whole timeout against an empty
      * port.
      */
-    GPS_RESPONSE getACKAny(const char *const *messages, size_t count, uint32_t waitMillis, const char **matched = nullptr);
+    GPS_RESPONSE getACKAny(const char *const *messages, size_t count, uint32_t waitMillis, const char **matched = nullptr,
+                           std::string *reply = nullptr);
 
     GPS_RESPONSE getACKCas(uint8_t class_id, uint8_t msg_id, uint32_t waitMillis);
 

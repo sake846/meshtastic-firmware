@@ -165,6 +165,7 @@ uint32_t l1sPreambleMatches = 0;
 uint32_t l1sCrcRejects = 0;
 uint32_t l1sCrcMatches = 0;
 uint32_t qzqsmSentences = 0;
+uint32_t qzqsmEmptySentences = 0;
 uint32_t qzqsmChecksumErrors = 0;
 uint32_t qzqsmFormatErrors = 0;
 uint32_t qzqsmPreambleRejects = 0;
@@ -3457,6 +3458,11 @@ void handleQzqsmMessage(uint8_t satelliteId, const uint8_t *frame, std::size_t l
     processL1sFrame(frame, svId);
 }
 
+void recordEmptyQzqsm()
+{
+    ++qzqsmEmptySentences;
+}
+
 void recordQzqsmParseError(bool checksumError)
 {
     if (checksumError)
@@ -3688,8 +3694,9 @@ void logDiagnostics(const char *powerState, DiagnosticSource source)
         LOG_INFO("QZSS AG3335 2017/30s: frames=%lu valid=%lu invalid=%lu", static_cast<unsigned long>(airoha2017Frames),
                  static_cast<unsigned long>(airoha2017ValidFrames), static_cast<unsigned long>(airoha2017InvalidFrames));
     } else if (source == DiagnosticSource::CasicAt6668) {
-        LOG_INFO("QZSS AT6668 QZQSM/30s: sentences=%lu badCK=%lu badFormat=%lu PAB=%lu/%lu CRC=%lu/%lu",
-                 static_cast<unsigned long>(qzqsmSentences), static_cast<unsigned long>(qzqsmChecksumErrors),
+        LOG_INFO("QZSS AT6668 QZQSM/30s: sentences=%lu empty=%lu badCK=%lu badFormat=%lu PAB=%lu/%lu CRC=%lu/%lu",
+                 static_cast<unsigned long>(qzqsmSentences), static_cast<unsigned long>(qzqsmEmptySentences),
+                 static_cast<unsigned long>(qzqsmChecksumErrors),
                  static_cast<unsigned long>(qzqsmFormatErrors), static_cast<unsigned long>(qzqsmPreambleMatches),
                  static_cast<unsigned long>(qzqsmPreambleRejects), static_cast<unsigned long>(qzqsmCrcMatches),
                  static_cast<unsigned long>(qzqsmCrcRejects));
@@ -3789,6 +3796,7 @@ void logDiagnostics(const char *powerState, DiagnosticSource source)
     l1sCrcRejects = 0;
     l1sCrcMatches = 0;
     qzqsmSentences = 0;
+    qzqsmEmptySentences = 0;
     qzqsmChecksumErrors = 0;
     qzqsmFormatErrors = 0;
     qzqsmPreambleRejects = 0;

@@ -159,6 +159,7 @@ namespace
 constexpr uint32_t GPS_PROBE_CACHE_MAGIC = 0x47504348UL; // "GPCH"
 constexpr uint16_t GPS_PROBE_CACHE_VERSION = 1;
 constexpr const char *GPS_PROBE_CACHE_FILE = "/prefs/gps_probe_cache.dat";
+constexpr char AT6668_HW_IDENTITY[] = "$GPTXT,01,01,02,HW=AT6668";
 constexpr int MIN_PLAUSIBLE_GPS_YEAR = 2020;
 constexpr int MAX_PLAUSIBLE_GPS_YEAR = 2100;
 constexpr uint32_t NMEA_MAX_SENTENCE_BYTES = 120; // NMEA allows 82; longer means its '$' was lost
@@ -530,7 +531,55 @@ bool GPS::configureAt6668Qzss(bool receive)
     const uint8_t messageConfig[] = {0x4E, 0x19, static_cast<uint8_t>(receive ? 1 : 0), 0x00};
     const uint8_t length = makeCASPacket(0x06, 0x01, sizeof(messageConfig), messageConfig);
     _serial_gps->write(UBXscratch, length);
-    return getACKCas(0x06, 0x01, 500) == GNSS_RESPONSE_OK;
+    if (getACKCas(0x06, 0x01, 500) != GNSS_RESPONSE_OK)
+        return false;
+
+    static const char *const signalReply[] = {"TXT,01,01,02,SM="};
+    std::string reply;
+    _serial_gps->write("$PCAS06,4*1F\r\n");
+    if (getACKAny(signalReply, array_count(signalReply), 600, nullptr, &reply) != GNSS_RESPONSE_OK) {
+        LOG_WARN("AT6668 QZSS L1S signal mask query timed out");
+        return true;
+    }
+    const char *start = reply.c_str() + reply.find("SM=") + 3;
+    char *end = nullptr;
+    const unsigned long mask = strtoul(start, &end, 16);
+    if (end - start != 8 || (*end != ',' && *end != '*')) {
+        LOG_WARN("AT6668 QZSS L1S signal mask reply invalid");
+        return true;
+    }
+    const bool l1s = (mask & (1UL << 22)) != 0;
+    LOG_INFO("AT6668 QZSS L1S tracking: %s (signal mask %08lX)", l1s ? "enabled" : "disabled", mask);
+    return l1s == receive;
+}
+
+bool GPS::detectAt6668L1s()
+{
+    static const char *const chipIds[] = {"TXT,01,01,02,IC=AT6668-", "TXT,01,01,02,IC=AT6668,", "TXT,01,01,02,IC=AT6668*"};
+    clearBuffer();
+    _serial_gps->write("$PCAS06,6*1D\r\n");
+    if (getACKAny(chipIds, array_count(chipIds), 600) == GNSS_RESPONSE_OK) {
+        LOG_INFO("AT6668 detected by chip identity");
+        return true;
+    }
+
+    static const char *const firmwareIds[] = {"SW=URANUS6,V6.3.8.0*", "SW=URANUS6,V6.3.8.0,"};
+    _serial_gps->write("$PCAS06,0*1B\r\n");
+    if (getACKAny(firmwareIds, array_count(firmwareIds), 600) == GNSS_RESPONSE_OK) {
+        LOG_INFO("AT6668 L1S firmware detected: URANUS6 V6.3.8.0");
+        return true;
+    }
+
+    // A one-shot poll identifies QZQSM support without enabling periodic output.
+    const uint8_t poll[] = {0x4E, 0x19, 0xFF, 0xFF};
+    const uint8_t length = makeCASPacket(0x06, 0x01, sizeof(poll), poll);
+    _serial_gps->write(UBXscratch, length);
+    static const char *const prefix[] = {"$QZQSM,"};
+    if (getACKAny(prefix, array_count(prefix), 1200) == GNSS_RESPONSE_OK) {
+        LOG_INFO("AT6668 L1S detected by QZQSM poll");
+        return true;
+    }
+    return false;
 }
 #endif
 
@@ -550,7 +599,8 @@ int gpsMatchAnyIdentity(const char *buf, size_t len, const char *const *messages
     return -1;
 }
 
-GPS_RESPONSE GPS::getACKAny(const char *const *messages, size_t count, uint32_t waitMillis, const char **matched)
+GPS_RESPONSE GPS::getACKAny(const char *const *messages, size_t count, uint32_t waitMillis, const char **matched,
+                            std::string *reply)
 {
     uint8_t buffer[768] = {0};
     uint8_t b;
@@ -565,6 +615,8 @@ GPS_RESPONSE GPS::getACKAny(const char *const *messages, size_t count, uint32_t 
         feedWatchdogWhileWaiting();
         if (_serial_gps->available()) {
             b = _serial_gps->read();
+            if (b == '$')
+                bytesRead = 0;
 #if GPS_DEBUG
             debugmsg += vformat("%c", (b >= 32 && b <= 126) ? b : '.');
 #endif
@@ -577,6 +629,8 @@ GPS_RESPONSE GPS::getACKAny(const char *const *messages, size_t count, uint32_t 
                     LOG_DEBUG_GPS("Found: %s", messages[hit]);
                     if (matched)
                         *matched = messages[hit];
+                    if (reply)
+                        reply->assign(reinterpret_cast<const char *>(buffer), bytesRead);
                     return GNSS_RESPONSE_OK;
                 }
                 bytesRead = 0;
@@ -975,14 +1029,20 @@ bool GPS::verifyCachedProbePresence()
         _serial_gps->write("$PAIR021*39\r\n");
         present = (getACK("$PAIR021,", 900) == GNSS_RESPONSE_OK);
         break;
-    case GNSS_MODEL_ATGM336H: {
-        cachedProbeModelName = "ATGM336H";
+    case GNSS_MODEL_ATGM336H:
+    case GNSS_MODEL_AT6668: {
+        cachedProbeModelName = cachedProbeModel == GNSS_MODEL_AT6668 ? "AT6668" : "ATGM336H";
 #if defined(HAS_QZSS_DCR)
         requireIdentity = true;
 #endif
-        static const char *const responses[] = {"$GPTXT,01,01,02,HW=ATGM", "$GPTXT,01,01,02,HW=AT6668,"};
+        static const char *const responses[] = {"$GPTXT,01,01,02,HW=ATGM", AT6668_HW_IDENTITY};
+        const char *matched = nullptr;
         _serial_gps->write("$PCAS06,1*1A\r\n");
-        present = (getACKAny(responses, array_count(responses), 900) == GNSS_RESPONSE_OK);
+        present = getACKAny(responses, array_count(responses), 900, &matched) == GNSS_RESPONSE_OK;
+        if (present) {
+            cachedProbeModel = matched == responses[1] ? GNSS_MODEL_AT6668 : GNSS_MODEL_ATGM336H;
+            cachedProbeModelName = cachedProbeModel == GNSS_MODEL_AT6668 ? "AT6668" : "ATGM336H";
+        }
         break;
     }
     case GNSS_MODEL_UC6580: {
@@ -1336,16 +1396,12 @@ bool GPS::setup()
             setConnected();
 #if defined(HAS_QZSS_DCR)
             QzssDcr::setUbloxM10Detected(gnssModel == GNSS_MODEL_UBLOX10);
-            bool supportsL1s = gnssModel == GNSS_MODEL_UBLOX10;
+            if (gnssModel == GNSS_MODEL_ATGM336H && detectAt6668L1s())
+                gnssModel = GNSS_MODEL_AT6668;
+            bool supportsL1s = gnssModel == GNSS_MODEL_UBLOX10 || gnssModel == GNSS_MODEL_AT6668;
 #ifndef TRACKER_T1000_E
             supportsL1s = supportsL1s || gnssModel == GNSS_MODEL_AG3335;
 #endif
-            if (gnssModel == GNSS_MODEL_ATGM336H) {
-                static const char *const responses[] = {"$GPTXT,01,01,02,IC=AT6668-", "$GPTXT,01,01,02,IC=AT6668,"};
-                clearBuffer();
-                _serial_gps->write("$PCAS06,6*1D\r\n");
-                supportsL1s = getACKAny(responses, array_count(responses), 600) == GNSS_RESPONSE_OK;
-            }
             l1sReceptionSupported.store(supportsL1s);
             if (supportsL1s) {
                 QzssDcr::setupChannel();
@@ -1424,12 +1480,13 @@ bool GPS::setup()
             // Enable SBAS / WAAS
             _serial_gps->write("$PMTK301,2*2E\r\n");
             delay(250);
-        } else if (gnssModel == GNSS_MODEL_ATGM336H) {
-            // Set the initial configuration of the device - these _should_ work for most AT6558 devices
-            msglen = makeCASPacket(0x06, 0x07, sizeof(_message_CAS_CFG_NAVX_CONF), _message_CAS_CFG_NAVX_CONF);
-            _serial_gps->write(UBXscratch, msglen);
-            if (getACKCas(0x06, 0x07, 250) != GNSS_RESPONSE_OK) {
-                LOG_WARN("ATGM336H: Can't set Config");
+        } else if (gnssModel == GNSS_MODEL_ATGM336H || gnssModel == GNSS_MODEL_AT6668) {
+            if (gnssModel == GNSS_MODEL_ATGM336H) {
+                msglen = makeCASPacket(0x06, 0x07, sizeof(_message_CAS_CFG_NAVX_CONF), _message_CAS_CFG_NAVX_CONF);
+                _serial_gps->write(UBXscratch, msglen);
+                if (getACKCas(0x06, 0x07, 250) != GNSS_RESPONSE_OK) {
+                    LOG_WARN("ATGM336H: Can't set Config");
+                }
             }
 
             // Set the update frequency to 1Hz
@@ -2201,7 +2258,7 @@ int32_t GPS::runOnce()
         if (gnssModel == GNSS_MODEL_AG3335) {
             qzssL1sParser = {};
             applied = configureAg3335Qzss(qzssReceptionEnabled);
-        } else if (gnssModel == GNSS_MODEL_ATGM336H) {
+        } else if (gnssModel == GNSS_MODEL_AT6668) {
             qzqsmParser = {};
             applied = configureAt6668Qzss(qzssReceptionEnabled);
         } else {
@@ -2324,7 +2381,7 @@ int32_t GPS::runOnce()
 
 #if defined(HAS_QZSS_DCR)
     QzssDcr::DiagnosticSource qzssDiagnosticSource = QzssDcr::DiagnosticSource::UbloxM10;
-    if (gnssModel == GNSS_MODEL_ATGM336H) {
+    if (gnssModel == GNSS_MODEL_AT6668) {
         qzssDiagnosticSource = QzssDcr::DiagnosticSource::CasicAt6668;
     } else if (gnssModel == GNSS_MODEL_AG3335) {
         qzssDiagnosticSource = QzssDcr::DiagnosticSource::AirohaAg3335;
@@ -2552,7 +2609,7 @@ GnssModel_t GPS::probe(int serialSpeed)
     }
     case 2: {
         std::vector<ChipInfo> atgm = {
-            {"AT6668", "$GPTXT,01,01,02,HW=AT6668,", GNSS_MODEL_ATGM336H},
+            {"AT6668", AT6668_HW_IDENTITY, GNSS_MODEL_AT6668},
             {"ATGM336H", "$GPTXT,01,01,02,HW=ATGM336H", GNSS_MODEL_ATGM336H},
             /* ATGM332D series (-11(GPS), -21(BDS), -31(GPS+BDS), -51(GPS+GLONASS), -71-0(GPS+BDS+GLONASS)) based on AT6558 */
             {"ATGM332D", "$GPTXT,01,01,02,HW=ATGM332D", GNSS_MODEL_ATGM336H}};
@@ -3357,11 +3414,13 @@ bool GPS::whileActive()
                 bool committed = false;
 #if defined(HAS_QZSS_DCR)
                 const bool ubxByte = parseUbx && QzssDcr::consumeByte(static_cast<uint8_t>(c));
-                if (gnssModel == GNSS_MODEL_ATGM336H && keepQzssDcrActive) {
+                if (gnssModel == GNSS_MODEL_AT6668 && keepQzssDcrActive) {
                     Qzqsm::Message qzqsmMessage;
                     const auto result = qzqsmParser.feed(static_cast<uint8_t>(c), qzqsmMessage);
                     if (result == Qzqsm::Result::Message)
                         QzssDcr::handleQzqsmMessage(qzqsmMessage.satelliteId, qzqsmMessage.frame, sizeof(qzqsmMessage.frame));
+                    else if (result == Qzqsm::Result::Empty)
+                        QzssDcr::recordEmptyQzqsm();
                     else if (result == Qzqsm::Result::BadChecksum || result == Qzqsm::Result::BadFormat)
                         QzssDcr::recordQzqsmParseError(result == Qzqsm::Result::BadChecksum);
                 }

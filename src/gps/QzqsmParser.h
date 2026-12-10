@@ -11,7 +11,7 @@ struct Message {
     uint8_t frame[32] = {};
 };
 
-enum class Result : uint8_t { None, Message, BadChecksum, BadFormat };
+enum class Result : uint8_t { None, Message, Empty, BadChecksum, BadFormat };
 
 class Parser {
   public:
@@ -73,6 +73,8 @@ class Parser {
             checksum ^= static_cast<uint8_t>(line[i]);
         if (checksum != static_cast<uint8_t>((checksumHigh << 4) | checksumLow))
             return Result::BadChecksum;
+        if (star == 8 && line[7] == ',')
+            return Result::Empty;
 
         std::size_t comma = 7;
         while (comma < star && line[comma] != ',')

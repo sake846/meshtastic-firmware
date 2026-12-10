@@ -82,8 +82,11 @@ class AudioThread
         concurrency::LockGuard guard(&playbackLock);
         stopRttl();
         ampEnable(true);
-        if (audioOut.begin())
-            playLeadIn();
+        if (!audioOut.begin()) {
+            ampEnable(false);
+            return;
+        }
+        playLeadIn();
         auto sam = std::unique_ptr<ESP8266SAM>(new ESP8266SAM);
         sam->Say(&audioOut, text);
         setCPUFast(false);
