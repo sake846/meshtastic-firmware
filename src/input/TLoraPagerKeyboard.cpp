@@ -2,6 +2,14 @@
 
 #include "TLoraPagerKeyboard.h"
 #include "main.h"
+#include "mesh/Throttle.h"
+
+#include <algorithm>
+#include <Preferences.h>
+#include <freertos/FreeRTOS.h>
+#include <freertos/task.h>
+
+#include <atomic>
 
 #ifndef LEDC_BACKLIGHT_CHANNEL
 #define LEDC_BACKLIGHT_CHANNEL 4
@@ -20,6 +28,118 @@
 #define _TCA8418_NUM_KEYS 31
 
 #define _TCA8418_MULTI_TAP_THRESHOLD 1500
+namespace
+{
+std::atomic<uint8_t> keyboardBacklightBrightness{0};
+bool keyboardBacklightPwmAttached = false;
+std::atomic<bool> keyboardBacklightBrightnessLoaded{false};
+TaskHandle_t keyboardBacklightStoreTask = nullptr;
+
+void storeKeyboardBacklightTask(void *)
+{
+    for (;;) {
+        ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
+        Preferences preferences;
+        if (preferences.begin("tloraPager", false)) {
+            preferences.putUChar("kbLight", keyboardBacklightBrightness.load());
+            preferences.end();
+        }
+    }
+}
+
+void startKeyboardBacklightStoreTask()
+{
+    if (!keyboardBacklightStoreTask) {
+        if (xTaskCreate(storeKeyboardBacklightTask, "kbLightSave", 4096, nullptr, 1, &keyboardBacklightStoreTask) !=
+            pdPASS) {
+            keyboardBacklightStoreTask = nullptr;
+            LOG_WARN("Failed to start keyboard backlight settings task");
+        }
+    }
+}
+
+void loadKeyboardBacklightBrightness()
+{
+    if (keyboardBacklightBrightnessLoaded.load())
+        return;
+
+    Preferences preferences;
+    if (preferences.begin("tloraPager", true)) {
+        keyboardBacklightBrightness.store(std::min<uint8_t>(preferences.getUChar("kbLight", 0), 100));
+        preferences.end();
+    }
+    keyboardBacklightBrightnessLoaded.store(true);
+}
+
+bool initializeKeyboardBacklightPwm()
+{
+    if (keyboardBacklightPwmAttached)
+        return true;
+
+    pinMode(KB_BL_PIN, OUTPUT);
+    digitalWrite(KB_BL_PIN, LOW);
+
+#if ESP_ARDUINO_VERSION >= ESP_ARDUINO_VERSION_VAL(3, 0, 0)
+    keyboardBacklightPwmAttached = ledcAttach(KB_BL_PIN, LEDC_BACKLIGHT_FREQ, LEDC_BACKLIGHT_BIT_WIDTH);
+#else
+    ledcSetup(LEDC_BACKLIGHT_CHANNEL, LEDC_BACKLIGHT_FREQ, LEDC_BACKLIGHT_BIT_WIDTH);
+    ledcAttachPin(KB_BL_PIN, LEDC_BACKLIGHT_CHANNEL);
+    keyboardBacklightPwmAttached = true;
+#endif
+    if (!keyboardBacklightPwmAttached)
+        LOG_WARN("Failed to attach keyboard backlight PWM on GPIO %u", KB_BL_PIN);
+    return keyboardBacklightPwmAttached;
+}
+
+void writeKeyboardBacklight(uint32_t brightness)
+{
+    if (!initializeKeyboardBacklightPwm())
+        return;
+    const uint32_t duty = brightness * ((1UL << LEDC_BACKLIGHT_BIT_WIDTH) - 1) / 100;
+#if ESP_ARDUINO_VERSION >= ESP_ARDUINO_VERSION_VAL(3, 0, 0)
+    ledcWrite(KB_BL_PIN, duty);
+#else
+    ledcWrite(LEDC_BACKLIGHT_CHANNEL, duty);
+#endif
+}
+} // namespace
+
+uint8_t pagerKeyboardBacklightGetBrightness()
+{
+    loadKeyboardBacklightBrightness();
+    return keyboardBacklightBrightness.load();
+}
+
+void pagerKeyboardBacklightSetBrightness(uint8_t brightness)
+{
+    loadKeyboardBacklightBrightness();
+    const uint8_t clamped = std::min<uint8_t>(brightness, 100);
+    keyboardBacklightBrightness.store(clamped);
+    writeKeyboardBacklight(clamped);
+}
+
+void pagerKeyboardBacklightStoreBrightness()
+{
+    loadKeyboardBacklightBrightness();
+    startKeyboardBacklightStoreTask();
+    if (keyboardBacklightStoreTask)
+        xTaskNotifyGive(keyboardBacklightStoreTask);
+}
+
+bool pagerKeyboardBacklightIsEnabled()
+{
+    return pagerKeyboardBacklightGetBrightness() > 0;
+}
+
+void pagerKeyboardBacklightSetEnabled(bool enabled)
+{
+    if (!enabled)
+        pagerKeyboardBacklightSetBrightness(0);
+    else if (pagerKeyboardBacklightGetBrightness() == 0)
+        pagerKeyboardBacklightSetBrightness(50);
+    else
+        writeKeyboardBacklight(pagerKeyboardBacklightGetBrightness());
+}
 
 using Key = TCA8418KeyboardBase::TCA8418Key;
 
@@ -79,6 +199,8 @@ TLoraPagerKeyboard::TLoraPagerKeyboard()
 
 void TLoraPagerKeyboard::reset(void)
 {
+    loadKeyboardBacklightBrightness();
+    startKeyboardBacklightStoreTask();
     TCA8418KeyboardBase::reset();
     pinMode(KB_BL_PIN, OUTPUT);
     digitalWrite(KB_BL_PIN, LOW);
@@ -198,20 +320,11 @@ void TLoraPagerKeyboard::hapticFeedback()
 // toggle brightness of the backlight in three steps
 void TLoraPagerKeyboard::toggleBacklight(bool off)
 {
-    if (off) {
-        brightness = 0;
-    } else {
-        if (brightness == 0) {
-            brightness = 40;
-        } else if (brightness == 40) {
-            brightness = 127;
-        } else if (brightness >= 127) {
-            brightness = 0;
-        }
-    }
-    LOG_DEBUG("Toggle backlight: %d", brightness);
-
-    setBacklight(true);
+    const uint8_t currentBrightness = pagerKeyboardBacklightGetBrightness();
+    const uint8_t nextBrightness = off ? 0 : (currentBrightness == 0 ? 50 : currentBrightness == 50 ? 100 : 0);
+    pagerKeyboardBacklightSetBrightness(nextBrightness);
+    pagerKeyboardBacklightStoreBrightness();
+    LOG_DEBUG("Toggle keyboard backlight: %u%%", static_cast<unsigned>(nextBrightness));
 }
 
 void TLoraPagerKeyboard::updateModifierFlag(uint8_t key)

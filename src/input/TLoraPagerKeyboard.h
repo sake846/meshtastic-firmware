@@ -1,4 +1,11 @@
 #include "TCA8418KeyboardBase.h"
+#include <cstdint>
+
+uint8_t pagerKeyboardBacklightGetBrightness();
+void pagerKeyboardBacklightSetBrightness(uint8_t brightness);
+void pagerKeyboardBacklightStoreBrightness();
+bool pagerKeyboardBacklightIsEnabled();
+void pagerKeyboardBacklightSetEnabled(bool enabled);
 
 class TLoraPagerKeyboard : public TCA8418KeyboardBase
 {
