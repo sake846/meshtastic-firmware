@@ -66,6 +66,11 @@ constexpr uint8_t QZSS_L1CA_SIG_ID = 0;
 constexpr uint8_t QZSS_L1S_SIG_ID = 1;
 constexpr size_t RECENT_MESSAGE_CAPACITY = 64;
 constexpr uint8_t MAX_DECODED_QZSS_MESSAGES = 16;
+#ifdef QZSS_DISABLE_LORA_FORWARDING
+constexpr bool LORA_FORWARDING_AVAILABLE = false;
+#else
+constexpr bool LORA_FORWARDING_AVAILABLE = true;
+#endif
 constexpr uint32_t FORWARD_WAIT_MS = 6000;
 constexpr uint32_t MULTIPART_TIMEOUT_MS = 20000;
 constexpr uint32_t TX_QUEUE_TIMEOUT_MS = 15000;
@@ -283,6 +288,27 @@ struct UbxParser {
     {
         checksumA = static_cast<uint8_t>(checksumA + byte);
         checksumB = static_cast<uint8_t>(checksumB + checksumA);
+    }
+
+    void logL1s(uint8_t receivedChecksumB, bool checksumValid) const
+    {
+        constexpr uint16_t maxLength = 8 + 9 * 4;
+        if (messageClass != 0x02 || messageId != 0x13 || (length != 8 + 8 * 4 && length != maxLength) || payload[0] != 5 ||
+            payload[2] != 1)
+            return;
+        const unsigned messageType = payload[10] >> 2;
+        if (checksumValid && messageType != 43 && messageType != 44)
+            return;
+
+        uint8_t wire[6 + maxLength + 2] = {
+            0xB5, 0x62, messageClass, messageId, static_cast<uint8_t>(length), static_cast<uint8_t>(length >> 8)};
+        std::memcpy(wire + 6, payload, length);
+        wire[6 + length] = receivedChecksumA;
+        wire[7 + length] = receivedChecksumB;
+        char hex[2 * sizeof(wire) + 1];
+        formatGpsHex(wire, 8 + length, hex);
+        LOG_INFO("M10 UART UBX-RXM-SFRBX MT%u SV%u %s raw: %s", messageType, 192u + payload[1],
+                 checksumValid ? "valid" : "invalid", hex);
     }
 };
 
@@ -2896,7 +2922,7 @@ bool historyRestored = false;
 
 bool canForward()
 {
-    return enabled.load() && forwardingEnabled.load() && !cancelForwarding.load();
+    return LORA_FORWARDING_AVAILABLE && enabled.load() && forwardingEnabled.load() && !cancelForwarding.load();
 }
 
 bool isQzssChannel(uint8_t index)
@@ -2938,6 +2964,11 @@ bool publishChat(std::string_view text, NodeNum sender, uint8_t channel, bool lo
 #if HAS_SCREEN || defined(MESHTASTIC_INCLUDE_NICHE_GRAPHICS)
     messageStore.tryAddFromPacket(*packet);
 #endif
+    char line[sizeof(packet->decoded.payload.bytes) + 1];
+    std::replace_copy_if(text.begin(), text.end(), line, [](char c) { return c == '\r' || c == '\n'; }, ' ');
+    line[text.size()] = '\0';
+    LOG_INFO("QZSS chat id=0x%08lx from=0x%08lx: %s", static_cast<unsigned long>(packet->id), static_cast<unsigned long>(sender),
+             line);
     service->sendToPhone(packet);
     return true;
 }
@@ -3858,11 +3889,13 @@ bool setEnabled(bool value)
 bool isForwardingEnabled()
 {
     loadSettings();
-    return forwardingEnabled.load();
+    return LORA_FORWARDING_AVAILABLE && forwardingEnabled.load();
 }
 
 bool setForwardingEnabled(bool value)
 {
+    if (!LORA_FORWARDING_AVAILABLE)
+        return !value;
     loadSettings();
     const bool previous = forwardingEnabled.exchange(value);
     if (previous == value)
@@ -3945,10 +3978,12 @@ bool consumeByte(uint8_t byte)
         parser.receivedChecksumA = byte;
         parser.state = ParserState::ChecksumB;
         return true;
-    case ParserState::ChecksumB:
+    case ParserState::ChecksumB: {
+        const bool checksumValid = parser.receivedChecksumA == parser.checksumA && byte == parser.checksumB;
+        parser.logL1s(byte, checksumValid);
         if (parser.payloadTooLarge && parser.messageClass == 0x02 && parser.messageId == 0x13)
             ++sfrbxOversizeMessages;
-        else if (parser.receivedChecksumA != parser.checksumA || byte != parser.checksumB) {
+        else if (!checksumValid) {
             if (parser.messageClass == 0x02 && parser.messageId == 0x13)
                 ++sfrbxChecksumErrors;
         } else if (enabled.load()) {
@@ -3956,6 +3991,7 @@ bool consumeByte(uint8_t byte)
         }
         parser.reset();
         return true;
+    }
     }
     parser.reset();
     return false;

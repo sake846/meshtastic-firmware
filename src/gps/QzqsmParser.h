@@ -1,5 +1,6 @@
 #pragma once
 
+#include "GPSLog.h"
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -27,11 +28,20 @@ class Parser {
             return Result::None;
         if (byte == '\n') {
             capturing = false;
+            const std::size_t rawLength = length;
             if (length && line[length - 1] == '\r')
                 --length;
-            return parse(message);
+            const Result result = parse(message);
+            if (result == Result::BadChecksum || result == Result::BadFormat ||
+                (result == Result::Message && ((message.frame[1] >> 2) == 43 || (message.frame[1] >> 2) == 44))) {
+                line[rawLength] = '\n';
+                char hex[2 * sizeof(line) + 1];
+                formatGpsHex(reinterpret_cast<const uint8_t *>(line), rawLength + 1, hex);
+                LOG_INFO("AT6668 UART QZQSM %s raw: %s", result == Result::Message ? "valid" : "invalid", hex);
+            }
+            return result;
         }
-        if (length == sizeof(line)) {
+        if (length == sizeof(line) - 1) {
             capturing = false;
             return hasQzqsmPrefix() ? Result::BadFormat : Result::None;
         }
@@ -103,7 +113,7 @@ class Parser {
         return Result::Message;
     }
 
-    char line[100] = {};
+    char line[101] = {};
     std::size_t length = 0;
     bool capturing = false;
 };

@@ -45,6 +45,9 @@ class Parser
             return true;
         }
 
+        if (wireSize)
+            wireFrame[wireSize++] = value;
+
         const std::size_t terminatorIndex = frameSize >= 6 ? 7 + frame[4] : 0;
         if (terminatorIndex && frameSize < terminatorIndex) {
             if (escaped) {
@@ -67,12 +70,18 @@ class Parser
             reset();
             return true;
         }
+        if (frameSize == 6 && frame[2] == 0xE1 && frame[3] == 0x07 && frame[4] == L1S_PAYLOAD_SIZE) {
+            std::memcpy(wireFrame, frame, frameSize);
+            wireSize = frameSize;
+        }
 
         if (frameSize < 6 || frameSize != 9 + frame[4])
             return true;
 
         const bool validFrame = frame[7 + frame[4]] == 0xAA && frame[8 + frame[4]] == 0x44 && hasValidChecksum();
         if (frame[2] == 0xE1 && frame[3] == 0x07) {
+            if (wireSize && (!validFrame || frame[7] == 43 || frame[7] == 44))
+                logWireFrame(validFrame);
             message.frame2017Received = true;
             message.validFrame2017 = validFrame;
             message.prn = 0;
@@ -103,14 +112,32 @@ class Parser
     static constexpr uint8_t MAX_PAYLOAD_SIZE = 50;
     static constexpr uint8_t L1S_PAYLOAD_SIZE = 36;
     uint8_t frame[60] = {};
+    // Each payload and checksum byte can have an escape prefix.
+    uint8_t wireFrame[6 + 2 * (L1S_PAYLOAD_SIZE + 1) + 2] = {};
     std::size_t frameSize = 0;
+    std::size_t wireSize = 0;
     bool escaped = false;
     bool loggedFirstFrame = false;
 
     void reset()
     {
         frameSize = 0;
+        wireSize = 0;
         escaped = false;
+    }
+
+    void logWireFrame(bool valid) const
+    {
+        static constexpr char hex[] = "0123456789ABCDEF";
+        char text[3 * sizeof(wireFrame)];
+        for (std::size_t i = 0; i < wireSize; ++i) {
+            text[3 * i] = hex[wireFrame[i] >> 4];
+            text[3 * i + 1] = hex[wireFrame[i] & 0x0F];
+            text[3 * i + 2] = ' ';
+        }
+        text[3 * wireSize - 1] = '\0';
+        LOG_INFO("AG3335 UART 0x07E1 MT%u PRN%u %s raw: %s", static_cast<unsigned>(frame[7]), static_cast<unsigned>(frame[6]),
+                 valid ? "valid" : "invalid", text);
     }
 
     bool hasValidChecksum() const

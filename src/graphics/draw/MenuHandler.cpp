@@ -1553,10 +1553,10 @@ void menuHandler::positionBaseMenu()
         {"Smart Position", OptionsAction::Select, static_cast<int>(PositionAction::GPSSmartPosition)},
         {"Update Interval", OptionsAction::Select, static_cast<int>(PositionAction::GPSUpdateInterval)},
         {"Broadcast Interval", OptionsAction::Select, static_cast<int>(PositionAction::GPSPositionBroadcast)},
+        {"Compass", OptionsAction::Select, static_cast<int>(PositionAction::CompassMenu)},
 #if defined(HAS_QZSS_DCR)
         {"QZSS", OptionsAction::Select, static_cast<int>(PositionAction::QzssDcrToggle)},
 #endif
-        {"Compass", OptionsAction::Select, static_cast<int>(PositionAction::CompassMenu)},
     };
 
     static const PositionMenuOption calibrateOptions[] = {
@@ -1566,11 +1566,11 @@ void menuHandler::positionBaseMenu()
         {"Smart Position", OptionsAction::Select, static_cast<int>(PositionAction::GPSSmartPosition)},
         {"Update Interval", OptionsAction::Select, static_cast<int>(PositionAction::GPSUpdateInterval)},
         {"Broadcast Interval", OptionsAction::Select, static_cast<int>(PositionAction::GPSPositionBroadcast)},
+        {"Compass", OptionsAction::Select, static_cast<int>(PositionAction::CompassMenu)},
+        {"Compass Calibrate", OptionsAction::Select, static_cast<int>(PositionAction::CompassCalibrate)},
 #if defined(HAS_QZSS_DCR)
         {"QZSS", OptionsAction::Select, static_cast<int>(PositionAction::QzssDcrToggle)},
 #endif
-        {"Compass", OptionsAction::Select, static_cast<int>(PositionAction::CompassMenu)},
-        {"Compass Calibrate", OptionsAction::Select, static_cast<int>(PositionAction::CompassCalibrate)},
     };
 
     constexpr size_t baseCount = sizeof(baseOptions) / sizeof(baseOptions[0]);
@@ -1645,6 +1645,10 @@ void menuHandler::positionBaseMenu()
     }
 #else
     bannerOptions = createStaticBannerOptions("GPS Action", baseOptions, baseLabels, onSelection);
+#endif
+#if defined(HAS_QZSS_DCR)
+    if (!gps || !gps->supportsL1sReception())
+        --bannerOptions.optionsCount;
 #endif
 
     screen->showOverlayBanner(bannerOptions);
@@ -2144,33 +2148,37 @@ void menuHandler::GPSToggleMenu()
 #if defined(HAS_QZSS_DCR)
 void menuHandler::qzssDcrToggleMenu()
 {
+    if (!gps || !gps->supportsL1sReception()) {
+        positionBaseMenu();
+        return;
+    }
+
     static MenuOption<bool> options[] = {
         {"Back", OptionsAction::Back},
         {"", OptionsAction::Select, true},
         {"", OptionsAction::Select, false},
     };
-    const bool showReception = gps && gps->supportsL1sReception();
-    options[1] = {QzssDcr::isEnabled() ? "L1S Reception: On" : "L1S Reception: Off", OptionsAction::Select, true};
-    options[showReception ? 2 : 1] = {QzssDcr::isForwardingEnabled() ? "LoRa Forwarding: On" : "LoRa Forwarding: Off",
-                                      OptionsAction::Select, false};
+    options[1].label = QzssDcr::isEnabled() ? "DCR: On" : "DCR: Off";
+#if defined(OLED_TINY)
+    options[2].label = QzssDcr::isForwardingEnabled() ? "Forward+" : "Forward-";
+#else
+    options[2].label = QzssDcr::isForwardingEnabled() ? "Forward: On" : "Forward: Off";
+#endif
     constexpr size_t optionCount = sizeof(options) / sizeof(options[0]);
     static std::array<const char *, optionCount> labels{};
 
     auto bannerOptions = createStaticBannerOptions("QZSS", options, labels, [](const MenuOption<bool> &option, int) {
-        if (option.action == OptionsAction::Back) {
+        if (option.action == OptionsAction::Back || !gps || !gps->supportsL1sReception()) {
             menuQueue = PositionBaseMenu;
         } else {
-            if (option.value) {
-                if (gps && gps->supportsL1sReception())
-                    QzssDcr::setReceptionEnabled(!QzssDcr::isEnabled());
-            } else {
+            if (option.value)
+                QzssDcr::setReceptionEnabled(!QzssDcr::isEnabled());
+            else
                 QzssDcr::setForwardingEnabled(!QzssDcr::isForwardingEnabled());
-            }
             menuQueue = QzssDcrToggleMenu;
         }
         screen->runNow();
     });
-    bannerOptions.optionsCount = showReception ? 3 : 2;
     screen->showOverlayBanner(bannerOptions);
 }
 #endif
