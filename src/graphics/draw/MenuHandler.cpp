@@ -2159,11 +2159,7 @@ void menuHandler::qzssDcrToggleMenu()
         {"", OptionsAction::Select, false},
     };
     options[1].label = QzssDcr::isEnabled() ? "DCR: On" : "DCR: Off";
-#if defined(OLED_TINY)
-    options[2].label = QzssDcr::isForwardingEnabled() ? "Forward+" : "Forward-";
-#else
-    options[2].label = QzssDcr::isForwardingEnabled() ? "Forward: On" : "Forward: Off";
-#endif
+    options[2].label = QzssDcr::isForwardingEnabled() ? "FWD: On" : "FWD: Off";
     constexpr size_t optionCount = sizeof(options) / sizeof(options[0]);
     static std::array<const char *, optionCount> labels{};
 
