@@ -26,6 +26,18 @@ class Parser
         message.complete = false;
         message.frame2017Received = false;
         message.validFrame2017 = false;
+#ifdef T1000E_GNSS_BRIDGE
+        if (skipBytes) {
+            if (skipBytes > 2 && !escaped && value == 0x77) {
+                escaped = true;
+                return true;
+            }
+            escaped = false;
+            if (--skipBytes == 0)
+                reset();
+            return true;
+        }
+#endif
         if (frameSize == 0) {
             if (value == 0x04) {
                 frame[frameSize++] = value;
@@ -67,6 +79,13 @@ class Parser
 
         if (frameSize == 6 && (frame[5] != 0 || frame[4] > MAX_PAYLOAD_SIZE)) {
             message.frame2017Received = frame[2] == 0xE1 && frame[3] == 0x07;
+#ifdef T1000E_GNSS_BRIDGE
+            const unsigned payloadSize = frame[4] | (unsigned(frame[5]) << 8);
+            if (!message.frame2017Received && payloadSize <= 4096) {
+                skipBytes = payloadSize + 3;
+                return true;
+            }
+#endif
             reset();
             return true;
         }
@@ -79,7 +98,26 @@ class Parser
             return true;
 
         const bool validFrame = frame[7 + frame[4]] == 0xAA && frame[8 + frame[4]] == 0x44 && hasValidChecksum();
+#ifdef T1000E_GNSS_BRIDGE
+        if (validFrame && frame[3] == 0x0C) {
+            if (frame[2] == 0x03 && frame[4] == 1) {
+                currentDebug.status = frame[6];
+                currentDebug.hasStatus = true;
+            } else if (frame[2] == 0x04 && frame[4] == L1S_PAYLOAD_SIZE) {
+                captureDebugRecord();
+                currentDebug.hasStatus = false;
+            }
+        }
+#endif
         if (frame[2] == 0xE1 && frame[3] == 0x07) {
+#ifdef T1000E_GNSS_BRIDGE
+            if (debugPending) {
+                LOG_INFO("AG3335 debug 0x0C04 missing before the next 0x07E1");
+                debugPending = false;
+            }
+            debugPrn = 0;
+            currentDebug.hasStatus = false;
+#endif
             if (wireSize && (!validFrame || frame[7] == 43 || frame[7] == 44))
                 logWireFrame(validFrame);
             message.frame2017Received = true;
@@ -91,6 +129,13 @@ class Parser
                 message.messageType = frame[7];
             }
             if (message.prn != 0 && (message.messageType == 43 || message.messageType == 44)) {
+#ifdef T1000E_GNSS_BRIDGE
+                debugPrn = message.prn;
+                debugMessageType = message.messageType;
+                currentDebug.hour = frame[8];
+                currentDebug.minute = frame[9];
+                currentDebug.second = frame[12];
+#endif
                 std::memcpy(message.data, frame + 14, sizeof(message.data));
                 message.complete = true;
                 if (!loggedFirstFrame) {
@@ -108,6 +153,16 @@ class Parser
         return true;
     }
 
+#ifdef T1000E_GNSS_BRIDGE
+    void captureMarineDebug()
+    {
+        for (unsigned i = 0; i < historyCount; ++i)
+            logDebugRecord(debugHistory[(historyNext + DEBUG_CONTEXT - historyCount + i) % DEBUG_CONTEXT], "before");
+        debugPending = true;
+        followingCount = DEBUG_CONTEXT;
+    }
+#endif
+
   private:
     static constexpr uint8_t MAX_PAYLOAD_SIZE = 50;
     static constexpr uint8_t L1S_PAYLOAD_SIZE = 36;
@@ -118,6 +173,61 @@ class Parser
     std::size_t wireSize = 0;
     bool escaped = false;
     bool loggedFirstFrame = false;
+#ifdef T1000E_GNSS_BRIDGE
+    static constexpr unsigned DEBUG_CONTEXT = 3;
+    struct DebugRecord {
+        uint8_t payload[L1S_PAYLOAD_SIZE] = {};
+        uint8_t hour = 0;
+        uint8_t minute = 0;
+        uint8_t second = 0;
+        uint8_t status = 0;
+        bool hasStatus = false;
+    };
+    std::size_t skipBytes = 0;
+    DebugRecord currentDebug;
+    DebugRecord debugHistory[DEBUG_CONTEXT];
+    unsigned historyNext = 0;
+    unsigned historyCount = 0;
+    unsigned followingCount = 0;
+    uint8_t debugPrn = 0;
+    uint8_t debugMessageType = 0;
+    bool debugPending = false;
+
+    void captureDebugRecord()
+    {
+        if (!debugPrn || frame[7] != debugPrn || frame[9] != debugMessageType)
+            return;
+
+        std::memcpy(currentDebug.payload, frame + 6, L1S_PAYLOAD_SIZE);
+        debugPrn = 0;
+        if (debugPending) {
+            logDebugRecord(currentDebug, "event");
+            debugPending = false;
+            return;
+        }
+
+        if (followingCount) {
+            logDebugRecord(currentDebug, "after");
+            --followingCount;
+        }
+        debugHistory[historyNext] = currentDebug;
+        historyNext = (historyNext + 1) % DEBUG_CONTEXT;
+        if (historyCount < DEBUG_CONTEXT)
+            ++historyCount;
+    }
+
+    static void logDebugRecord(const DebugRecord &record, const char *phase)
+    {
+        char raw[2 * L1S_PAYLOAD_SIZE + 1];
+        char status[3];
+        formatGpsHex(record.payload, L1S_PAYLOAD_SIZE, raw);
+        formatGpsHex(&record.status, 1, status);
+        LOG_INFO("AG3335 debug %s UTC=%02u:%02u:%02u 0x0C03=%s 0x0C04 PRN%u MT%u payload: %s", phase,
+                 static_cast<unsigned>(record.hour), static_cast<unsigned>(record.minute), static_cast<unsigned>(record.second),
+                 record.hasStatus ? status : "missing", static_cast<unsigned>(record.payload[1]),
+                 static_cast<unsigned>(record.payload[3]), raw);
+    }
+#endif
 
     void reset()
     {

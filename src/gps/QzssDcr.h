@@ -43,7 +43,7 @@ void recordAirohaFrame2017(bool valid);
 void setUbloxM10Detected(bool detected);
 bool setEnabled(bool enabled);
 void setReceptionEnabled(bool enabled);
-void handleAirohaL1sMessage(uint8_t prn, uint8_t messageType, const uint8_t *data);
+bool handleAirohaL1sMessage(uint8_t prn, uint8_t messageType, const uint8_t *data);
 void handleQzqsmMessage(uint8_t satelliteId, const uint8_t *frame, std::size_t length);
 void recordEmptyQzqsm();
 void recordQzqsmParseError(bool checksumError);

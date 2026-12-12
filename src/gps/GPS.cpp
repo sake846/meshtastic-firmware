@@ -127,6 +127,10 @@ static uint32_t t1000eQzssConfigStartedMs;
 static bool t1000eQzssWatchStarted;
 enum class T1000eQzssConfigStage : uint8_t { Idle, WaitConstellation, WaitSbas, WaitSlas, WaitSource };
 static T1000eQzssConfigStage t1000eQzssConfigStage;
+#ifdef T1000E_GNSS_BRIDGE
+static bool t1000eDetailedDebugEnabled;
+static uint32_t t1000eLastDebugRequestMs;
+#endif
 #endif
 
 // A board can share one pin between an L76K standby and an Airoha RTC_INT (ThinkNode M5 v1.0/v2.0).
@@ -1690,6 +1694,10 @@ void GPS::setPowerState(GPSPowerState newState, uint32_t sleepTime)
 #ifdef TRACKER_T1000_E
     if (newState != GPS_ACTIVE) {
         if (t1000eQzssSleepLocked && _serial_gps && gnssModel == GNSS_MODEL_AG3335) {
+#ifdef T1000E_GNSS_BRIDGE
+            _serial_gps->write("$PAIR086,0*28\r\n");
+            t1000eDetailedDebugEnabled = false;
+#endif
             _serial_gps->write("$PAIR382,0*2F\r\n");
             _serial_gps->flush();
             digitalWrite(GPS_SLEEP_INT, HIGH);
@@ -2315,6 +2323,10 @@ int32_t GPS::runOnce()
                 airohaPulseRtcInt();
                 digitalWrite(GPS_SLEEP_INT, LOW);
                 _serial_gps->write("$PAIR382,1*2E\r\n");
+#ifdef T1000E_GNSS_BRIDGE
+                _serial_gps->write("$PAIR086,0*28\r\n");
+                t1000eDetailedDebugEnabled = false;
+#endif
                 _serial_gps->flush();
                 const bool useNavic = config.lora.region == meshtastic_Config_LoRaConfig_RegionCode_IN ||
                                       config.lora.region == meshtastic_Config_LoRaConfig_RegionCode_NP_865;
@@ -2344,6 +2356,18 @@ int32_t GPS::runOnce()
                 t1000eQzssLastFrame2017Ms = now;
                 LOG_INFO("T1000-E QZSS/SLAS receiver settings reapplied");
             }
+#ifdef T1000E_GNSS_BRIDGE
+            const bool wantDebug = QzssDcr::isEnabled();
+            if (t1000eQzssConfigStage == T1000eQzssConfigStage::Idle && wantDebug != t1000eDetailedDebugEnabled &&
+                Throttle::hasElapsed(t1000eLastDebugRequestMs, 2000)) {
+                t1000eLastDebugRequestMs = now;
+                _serial_gps->write(wantDebug ? "$PAIR086,1*29\r\n" : "$PAIR086,0*28\r\n");
+                if (getACK("$PAIR001,086,0*", 350) == GNSS_RESPONSE_OK) {
+                    t1000eDetailedDebugEnabled = wantDebug;
+                    LOG_INFO("AG3335 detailed debug output %s", wantDebug ? "enabled" : "disabled");
+                }
+            }
+#endif
         }
     } else {
         t1000eQzssWatchStarted = false;
@@ -3389,8 +3413,14 @@ bool GPS::whileActive()
 #if defined(HAS_QZSS_DCR)
                 if (l1sMessage.frame2017Received && QzssDcr::isEnabled())
                     QzssDcr::recordAirohaFrame2017(l1sMessage.validFrame2017);
-                if (l1sMessage.complete)
+                if (l1sMessage.complete) {
+#ifdef T1000E_GNSS_BRIDGE
+                    if (QzssDcr::handleAirohaL1sMessage(l1sMessage.prn, l1sMessage.messageType, l1sMessage.data))
+                        qzssL1sParser.captureMarineDebug();
+#else
                     QzssDcr::handleAirohaL1sMessage(l1sMessage.prn, l1sMessage.messageType, l1sMessage.data);
+#endif
+                }
 #endif
                 charsInBuf = 0;
                 continue;
