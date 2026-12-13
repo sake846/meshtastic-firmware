@@ -133,8 +133,8 @@ static uint32_t t1000eLastDebugRequestMs;
 
 static void publishAirohaL1sMessage(const QzssL1s::Message &message)
 {
-    const bool unknownMarineCode =
-        QzssDcr::handleAirohaL1sMessage(message.prn, message.messageType, message.data, message.possibleReceptionError);
+    const QzssDcr::AirohaL1sDebug debug{true, message.hasDebugRecord, message.debugByte};
+    const bool unknownMarineCode = QzssDcr::handleAirohaL1sMessage(message.prn, message.messageType, message.data, debug);
     qzssL1sParser.finishMessage(message, unknownMarineCode);
 }
 #endif

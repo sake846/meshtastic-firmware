@@ -22,7 +22,7 @@ struct Message
     bool validFrame2017 = false;
 #ifdef T1000E_GNSS_BRIDGE
     bool hasDebugRecord = false;
-    bool possibleReceptionError = false;
+    uint8_t debugByte = 0;
 #endif
 };
 
@@ -36,7 +36,7 @@ class Parser
         message.validFrame2017 = false;
 #ifdef T1000E_GNSS_BRIDGE
         message.hasDebugRecord = false;
-        message.possibleReceptionError = false;
+        message.debugByte = 0;
         if (skipBytes) {
             if (skipBytes > 2 && !escaped && value == 0x77) {
                 escaped = true;
@@ -118,7 +118,7 @@ class Parser
                     std::memcpy(currentDebug.payload, frame + 6, L1S_PAYLOAD_SIZE);
                     releasePendingMessage(message);
                     message.hasDebugRecord = true;
-                    message.possibleReceptionError = currentDebug.payload[2] == 0x01;
+                    message.debugByte = currentDebug.payload[2];
                 } else {
                     currentDebug.hasStatus = false;
                 }

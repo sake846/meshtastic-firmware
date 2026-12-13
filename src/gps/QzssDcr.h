@@ -26,6 +26,14 @@ struct SatelliteReceptionStatus {
 
 enum class DiagnosticSource : uint8_t { UbloxM10, AirohaAg3335, CasicAt6668 };
 
+struct AirohaL1sDebug {
+    bool showInChat = false;
+    bool hasRecord = false;
+    uint8_t byte = 0;
+
+    bool possibleReceptionError() const { return hasRecord && byte == 0x01; }
+};
+
 bool setupChannel(bool createIfMissing);
 void ensureChannelIfEnabled();
 void begin();
@@ -44,7 +52,7 @@ void recordAirohaFrame2017(bool valid);
 void setUbloxM10Detected(bool detected);
 bool setEnabled(bool enabled);
 void setReceptionEnabled(bool enabled);
-bool handleAirohaL1sMessage(uint8_t prn, uint8_t messageType, const uint8_t *data, bool possibleReceptionError = false);
+bool handleAirohaL1sMessage(uint8_t prn, uint8_t messageType, const uint8_t *data, const AirohaL1sDebug &debug = {});
 void handleQzqsmMessage(uint8_t satelliteId, const uint8_t *frame, std::size_t length);
 void recordEmptyQzqsm();
 void recordQzqsmParseError(bool checksumError);
