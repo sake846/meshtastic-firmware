@@ -2203,7 +2203,9 @@ bool appendDcrTyphoon(DcrChat &chat, const uint8_t *frame, time_t issued)
     return !formatDcrCoordinates(frame, 102, coordinates, sizeof(coordinates)) || chat.append("中心 %s", coordinates);
 }
 
-bool formatDcrMessage(const uint8_t *frame, DecodedQzssMessages &messages)
+constexpr char POSSIBLE_RECEPTION_ERROR_TEXT[] = "【受信異常の可能性あり】";
+
+bool formatDcrMessage(const uint8_t *frame, DecodedQzssMessages &messages, bool possibleReceptionError)
 {
     const uint32_t hazard = getBits(frame, 17, 4);
     const uint32_t info = getBits(frame, 41, 2);
@@ -2291,6 +2293,8 @@ bool formatDcrMessage(const uint8_t *frame, DecodedQzssMessages &messages)
     if (headerLength < 0 || static_cast<size_t>(headerLength) >= sizeof(header))
         return false;
     DcrChat chat(messages, header);
+    if (possibleReceptionError && !chat.appendText(POSSIBLE_RECEPTION_ERROR_TEXT, /*keepTogether=*/true))
+        return false;
     if (std::strcmp(name, category) != 0 && !chat.appendText(name))
         return false;
     bool ok = true;
@@ -2652,7 +2656,7 @@ bool appendDcxChatTarget(DcrChat &chat, const uint8_t *frame, bool japan, bool j
     return !hasEllipse || chat.appendText("対象 詳細範囲あり");
 }
 
-bool formatDcxChatMessage(const uint8_t *frame, DecodedQzssMessages &messages)
+bool formatDcxChatMessage(const uint8_t *frame, DecodedQzssMessages &messages, bool possibleReceptionError)
 {
     const uint32_t type = getBits(frame, 24, 2);
     const uint32_t country = getBits(frame, 26, 9);
@@ -2687,6 +2691,8 @@ bool formatDcxChatMessage(const uint8_t *frame, DecodedQzssMessages &messages)
     if (headerLength < 0 || static_cast<size_t>(headerLength) >= sizeof(header))
         return false;
     DcrChat chat(messages, header);
+    if (possibleReceptionError && !chat.appendText(POSSIBLE_RECEPTION_ERROR_TEXT, /*keepTogether=*/true))
+        return false;
     if (!chat.appendText(source) || !chat.appendText(headline) || (showSeverity && !chat.appendText(dcxSeverityText(severity))))
         return false;
     if (!instructionTest && type != 3 && code) {
@@ -3228,7 +3234,7 @@ int32_t ForwardingThread::runOnce()
     return 25;
 }
 
-void processL1sFrame(const uint8_t *frame, uint8_t svId)
+void processL1sFrame(const uint8_t *frame, uint8_t svId, bool possibleReceptionError = false)
 {
     const uint32_t now = Time::getMillis();
     lastValidL1SMs = now;
@@ -3290,7 +3296,8 @@ void processL1sFrame(const uint8_t *frame, uint8_t svId)
     }
 
     auto &messages = chatBuffers->decoded;
-    if (!(messageType == 43 ? formatDcrMessage(frame, messages) : formatDcxChatMessage(frame, messages)))
+    if (!(messageType == 43 ? formatDcrMessage(frame, messages, possibleReceptionError)
+                            : formatDcxChatMessage(frame, messages, possibleReceptionError)))
         return;
 
     ChatHash hash;
@@ -3392,7 +3399,7 @@ void setFrameBit(uint8_t *frame, uint16_t bit, uint8_t value)
         frame[bit / 8] |= static_cast<uint8_t>(1U << (7 - bit % 8));
 }
 
-bool processAirohaL1sMessage(uint8_t prn, uint8_t messageType, const uint8_t *data)
+bool processAirohaL1sMessage(uint8_t prn, uint8_t messageType, const uint8_t *data, bool possibleReceptionError)
 {
     if (!data || (messageType != 43 && messageType != 44))
         return false;
@@ -3426,7 +3433,7 @@ bool processAirohaL1sMessage(uint8_t prn, uint8_t messageType, const uint8_t *da
     const uint32_t crc = crc24q(frame);
     for (uint8_t bit = 0; bit < 24; ++bit)
         setFrameBit(frame, 226 + bit, static_cast<uint8_t>((crc >> (23 - bit)) & 1));
-    processL1sFrame(frame, svId);
+    processL1sFrame(frame, svId, possibleReceptionError);
     return unknownMarineCode;
 }
 
@@ -3479,9 +3486,9 @@ void processUbxMessage()
 }
 } // namespace
 
-bool handleAirohaL1sMessage(uint8_t prn, uint8_t messageType, const uint8_t *data)
+bool handleAirohaL1sMessage(uint8_t prn, uint8_t messageType, const uint8_t *data, bool possibleReceptionError)
 {
-    return isEnabled() && processAirohaL1sMessage(prn, messageType, data);
+    return isEnabled() && processAirohaL1sMessage(prn, messageType, data, possibleReceptionError);
 }
 
 void handleQzqsmMessage(uint8_t satelliteId, const uint8_t *frame, std::size_t length)

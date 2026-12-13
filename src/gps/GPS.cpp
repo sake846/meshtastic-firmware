@@ -130,6 +130,13 @@ static T1000eQzssConfigStage t1000eQzssConfigStage;
 #ifdef T1000E_GNSS_BRIDGE
 static bool t1000eDetailedDebugEnabled;
 static uint32_t t1000eLastDebugRequestMs;
+
+static void publishAirohaL1sMessage(const QzssL1s::Message &message)
+{
+    const bool unknownMarineCode =
+        QzssDcr::handleAirohaL1sMessage(message.prn, message.messageType, message.data, message.possibleReceptionError);
+    qzssL1sParser.finishMessage(message, unknownMarineCode);
+}
 #endif
 #endif
 
@@ -3376,6 +3383,11 @@ bool GPS::whileActive()
 #else
     const bool parseAirohaL1s = gnssModel == GNSS_MODEL_AG3335 && keepQzssDcrActive;
 #endif
+#ifdef T1000E_GNSS_BRIDGE
+    const bool detailedDebug = t1000eDetailedDebugEnabled;
+#else
+    constexpr bool detailedDebug = false;
+#endif
 #endif
 
 #if defined(ARCH_ESP32) && defined(HAS_QZSS_DCR)
@@ -3405,7 +3417,7 @@ bool GPS::whileActive()
                 const int c = singleByte;
 #endif
 #if defined(TRACKER_T1000_E) || defined(HAS_QZSS_DCR)
-            if (parseAirohaL1s && qzssL1sParser.feed(static_cast<uint8_t>(c), l1sMessage)) {
+            if (parseAirohaL1s && qzssL1sParser.feed(static_cast<uint8_t>(c), l1sMessage, detailedDebug)) {
 #ifdef TRACKER_T1000_E
                 if (l1sMessage.validFrame2017)
                     t1000eQzssLastFrame2017Ms = Time::getMillis();
@@ -3415,8 +3427,7 @@ bool GPS::whileActive()
                     QzssDcr::recordAirohaFrame2017(l1sMessage.validFrame2017);
                 if (l1sMessage.complete) {
 #ifdef T1000E_GNSS_BRIDGE
-                    if (QzssDcr::handleAirohaL1sMessage(l1sMessage.prn, l1sMessage.messageType, l1sMessage.data))
-                        qzssL1sParser.captureMarineDebug();
+                    publishAirohaL1sMessage(l1sMessage);
 #else
                     QzssDcr::handleAirohaL1sMessage(l1sMessage.prn, l1sMessage.messageType, l1sMessage.data);
 #endif
@@ -3480,6 +3491,10 @@ bool GPS::whileActive()
         }
         drainEndMs = Time::getMillisMonotonic();
     } while (_serial_gps->available() > 0);
+#ifdef T1000E_GNSS_BRIDGE
+    if (qzssL1sParser.takeExpiredMessage(l1sMessage))
+        publishAirohaL1sMessage(l1sMessage);
+#endif
     const uint32_t byteTimeUs = gpsByteTimeUs(detectedBaud);
     const NmeaDrain drain = {lastDrainEndMs, drainEndMs, nmeaByteCount - drainStartCount, byteTimeUs,
                              gpsUartHoldBackUs(byteTimeUs)};

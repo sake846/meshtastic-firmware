@@ -5,6 +5,10 @@
 #include <cstring>
 
 #include "GPSLog.h"
+#ifdef T1000E_GNSS_BRIDGE
+#include "UptimeClock.h"
+#include "mesh/Throttle.h"
+#endif
 
 namespace QzssL1s
 {
@@ -16,17 +20,23 @@ struct Message
     bool complete = false;
     bool frame2017Received = false;
     bool validFrame2017 = false;
+#ifdef T1000E_GNSS_BRIDGE
+    bool hasDebugRecord = false;
+    bool possibleReceptionError = false;
+#endif
 };
 
 class Parser
 {
   public:
-    bool feed(uint8_t value, Message &message)
+    bool feed(uint8_t value, Message &message, [[maybe_unused]] bool detailedDebug = false)
     {
         message.complete = false;
         message.frame2017Received = false;
         message.validFrame2017 = false;
 #ifdef T1000E_GNSS_BRIDGE
+        message.hasDebugRecord = false;
+        message.possibleReceptionError = false;
         if (skipBytes) {
             if (skipBytes > 2 && !escaped && value == 0x77) {
                 escaped = true;
@@ -104,40 +114,39 @@ class Parser
                 currentDebug.status = frame[6];
                 currentDebug.hasStatus = true;
             } else if (frame[2] == 0x04 && frame[4] == L1S_PAYLOAD_SIZE) {
-                captureDebugRecord();
-                currentDebug.hasStatus = false;
+                if (matchesPendingMessage()) {
+                    std::memcpy(currentDebug.payload, frame + 6, L1S_PAYLOAD_SIZE);
+                    releasePendingMessage(message);
+                    message.hasDebugRecord = true;
+                    message.possibleReceptionError = currentDebug.payload[2] == 0x01;
+                } else {
+                    currentDebug.hasStatus = false;
+                }
             }
         }
 #endif
         if (frame[2] == 0xE1 && frame[3] == 0x07) {
 #ifdef T1000E_GNSS_BRIDGE
-            if (debugPending) {
-                LOG_INFO("AG3335 debug 0x0C04 missing before the next 0x07E1");
-                debugPending = false;
-            }
-            debugPrn = 0;
+            releasePendingMessage(message);
             currentDebug.hasStatus = false;
 #endif
             if (wireSize && (!validFrame || frame[7] == 43 || frame[7] == 44))
                 logWireFrame(validFrame);
             message.frame2017Received = true;
             message.validFrame2017 = validFrame;
-            message.prn = 0;
-            message.messageType = 0;
-            if (validFrame && frame[4] == L1S_PAYLOAD_SIZE) {
-                message.prn = frame[6];
-                message.messageType = frame[7];
-            }
-            if (message.prn != 0 && (message.messageType == 43 || message.messageType == 44)) {
+            if (validFrame && frame[4] == L1S_PAYLOAD_SIZE && frame[6] != 0 && (frame[7] == 43 || frame[7] == 44)) {
 #ifdef T1000E_GNSS_BRIDGE
-                debugPrn = message.prn;
-                debugMessageType = message.messageType;
-                currentDebug.hour = frame[8];
-                currentDebug.minute = frame[9];
-                currentDebug.second = frame[12];
+                const bool defer = detailedDebug || message.complete;
+                if (defer) {
+                    pendingSince = Time::getMillis();
+                    currentDebug.hour = frame[8];
+                    currentDebug.minute = frame[9];
+                    currentDebug.second = frame[12];
+                }
+                fillMessage(defer ? pendingMessage : message);
+#else
+                fillMessage(message);
 #endif
-                std::memcpy(message.data, frame + 14, sizeof(message.data));
-                message.complete = true;
                 if (!loggedFirstFrame) {
                     LOG_INFO("AG3335 QZSS L1S reception active (MT%u PRN%u)", static_cast<unsigned>(frame[7]),
                              static_cast<unsigned>(frame[6]));
@@ -154,12 +163,36 @@ class Parser
     }
 
 #ifdef T1000E_GNSS_BRIDGE
-    void captureMarineDebug()
+    bool takeExpiredMessage(Message &message)
     {
-        for (unsigned i = 0; i < historyCount; ++i)
-            logDebugRecord(debugHistory[(historyNext + DEBUG_CONTEXT - historyCount + i) % DEBUG_CONTEXT], "before");
-        debugPending = true;
-        followingCount = DEBUG_CONTEXT;
+        if (!pendingMessage.complete || !Throttle::hasElapsed(pendingSince, DEBUG_WAIT_MS))
+            return false;
+        releasePendingMessage(message);
+        return true;
+    }
+
+    void finishMessage(const Message &message, bool unknownMarineCode)
+    {
+        if (unknownMarineCode) {
+            for (unsigned i = 0; i < historyCount; ++i)
+                logDebugRecord(debugHistory[(historyNext + DEBUG_CONTEXT - historyCount + i) % DEBUG_CONTEXT], "before");
+            followingCount = DEBUG_CONTEXT;
+            if (message.hasDebugRecord)
+                logDebugRecord(currentDebug, "event");
+            else
+                LOG_INFO("AG3335 debug 0x0C04 missing for this alert");
+            return;
+        }
+        if (!message.hasDebugRecord)
+            return;
+        if (followingCount) {
+            logDebugRecord(currentDebug, "after");
+            --followingCount;
+        }
+        debugHistory[historyNext] = currentDebug;
+        historyNext = (historyNext + 1) % DEBUG_CONTEXT;
+        if (historyCount < DEBUG_CONTEXT)
+            ++historyCount;
     }
 #endif
 
@@ -173,8 +206,18 @@ class Parser
     std::size_t wireSize = 0;
     bool escaped = false;
     bool loggedFirstFrame = false;
+
+    void fillMessage(Message &message) const
+    {
+        message.prn = frame[6];
+        message.messageType = frame[7];
+        std::memcpy(message.data, frame + 14, sizeof(message.data));
+        message.complete = true;
+    }
+
 #ifdef T1000E_GNSS_BRIDGE
     static constexpr unsigned DEBUG_CONTEXT = 3;
+    static constexpr uint32_t DEBUG_WAIT_MS = 1200;
     struct DebugRecord {
         uint8_t payload[L1S_PAYLOAD_SIZE] = {};
         uint8_t hour = 0;
@@ -189,31 +232,27 @@ class Parser
     unsigned historyNext = 0;
     unsigned historyCount = 0;
     unsigned followingCount = 0;
-    uint8_t debugPrn = 0;
-    uint8_t debugMessageType = 0;
-    bool debugPending = false;
+    Message pendingMessage;
+    uint32_t pendingSince = 0;
 
-    void captureDebugRecord()
+    bool matchesPendingMessage() const
     {
-        if (!debugPrn || frame[7] != debugPrn || frame[9] != debugMessageType)
-            return;
+        if (!pendingMessage.complete || frame[7] != pendingMessage.prn || frame[9] != pendingMessage.messageType)
+            return false;
 
-        std::memcpy(currentDebug.payload, frame + 6, L1S_PAYLOAD_SIZE);
-        debugPrn = 0;
-        if (debugPending) {
-            logDebugRecord(currentDebug, "event");
-            debugPending = false;
-            return;
-        }
+        // In 0x0C04 the same 212-bit body starts in the low nibble of byte 14 (including the UART header).
+        for (std::size_t i = 0; i < 26; ++i)
+            if (static_cast<uint8_t>((frame[14 + i] << 4) | (frame[15 + i] >> 4)) != pendingMessage.data[i])
+                return false;
+        return ((frame[40] ^ (pendingMessage.data[26] >> 4)) & 0x0F) == 0;
+    }
 
-        if (followingCount) {
-            logDebugRecord(currentDebug, "after");
-            --followingCount;
-        }
-        debugHistory[historyNext] = currentDebug;
-        historyNext = (historyNext + 1) % DEBUG_CONTEXT;
-        if (historyCount < DEBUG_CONTEXT)
-            ++historyCount;
+    void releasePendingMessage(Message &message)
+    {
+        if (!pendingMessage.complete)
+            return;
+        message = pendingMessage;
+        pendingMessage.complete = false;
     }
 
     static void logDebugRecord(const DebugRecord &record, const char *phase)
