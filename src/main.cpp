@@ -833,6 +833,10 @@ void setup()
     auto acc_info = i2cScanner->firstAccelerometer();
     accelerometer_found = acc_info.type != ScanI2C::DeviceType::NONE ? acc_info.address : accelerometer_found;
     LOG_DEBUG("acc_info = %i", acc_info.type);
+#if defined(T_LORA_PAGER) && defined(HAS_BHI260AP)
+    LOG_INFO("Pager motion scan: found=%d type=%d bus=%d address=0x%x", acc_info.type != ScanI2C::DeviceType::NONE,
+             static_cast<int>(acc_info.type), static_cast<int>(acc_info.address.port), acc_info.address.address);
+#endif
 #endif
 #if !MESHTASTIC_EXCLUDE_MAGNETOMETER
     auto mag_info = i2cScanner->firstMagnetometer();

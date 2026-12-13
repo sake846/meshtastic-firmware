@@ -25,10 +25,13 @@ void BHI260APSensor::onWristTilt(uint8_t, const uint8_t *, uint32_t, uint64_t *,
 #ifdef T_LORA_PAGER
 void BHI260APSensor::onGravityVector(uint8_t, const uint8_t *data, uint32_t size, uint64_t *, void *user_data)
 {
-    if (!data || size < 6)
-        return;
-
     auto *self = static_cast<BHI260APSensor *>(user_data);
+    ++self->gravityCallbackCount;
+    if (!data || size < 6) {
+        ++self->gravityInvalidPayloadCount;
+        return;
+    }
+
     bhy2_data_xyz gravity{};
     bhy2_parse_xyz(data, &gravity);
     self->processGravityVector(gravity.x * self->gravityScale, gravity.y * self->gravityScale, gravity.z * self->gravityScale);
@@ -44,12 +47,23 @@ void BHI260APSensor::processGravityVector(float x, float y, float z)
     y /= magnitude;
     z /= magnitude;
 
+    ++gravityVectorCount;
+    lastGravityVectorMs = Time::getMillis();
+
+    const bool screenOn = screen && screen->isScreenOn();
+    if (Throttle::hasElapsed(lastTiltStatusLogMs, 1000)) {
+        lastTiltStatusLogMs = Time::getMillis();
+        LOG_DEBUG("BHI260AP tilt sample: enabled=%d screen=%s ref=%d gravity=%d,%d,%d",
+                  config.display.wake_on_tap_or_motion && tiltWakeReady, screenOn ? "on" : "off", hasTiltReference,
+                  static_cast<int>(x * 1000), static_cast<int>(y * 1000), static_cast<int>(z * 1000));
+    }
+
     if (!config.display.wake_on_tap_or_motion || !screen || !tiltWakeReady) {
         hasTiltReference = false;
         return;
     }
 
-    if (screen->isScreenOn() || !hasTiltReference) {
+    if (screenOn || !hasTiltReference) {
         const bool hadReference = hasTiltReference;
         referenceGravity[0] = x;
         referenceGravity[1] = y;
@@ -72,6 +86,7 @@ void BHI260APSensor::setTiltWakeEnabled(bool enabled)
 {
     constexpr uint8_t gravityVector = static_cast<uint8_t>(BoschSensorID::GRAVITY_VECTOR_WAKE_UP);
     sensor.removeResultEvent(gravityVector, onGravityVector);
+    gravityCallbackReady = false;
     hasTiltReference = false;
 
     if (!enabled) {
@@ -81,8 +96,8 @@ void BHI260APSensor::setTiltWakeEnabled(bool enabled)
         return;
     }
 
-    const bool callbackReady = sensor.onResultEvent(gravityVector, onGravityVector, this);
-    tiltWakeReady = callbackReady && sensor.configure(gravityVector, 10.0f, 0);
+    gravityCallbackReady = sensor.onResultEvent(gravityVector, onGravityVector, this);
+    tiltWakeReady = gravityCallbackReady && sensor.configure(gravityVector, 10.0f, 0);
     if (!tiltWakeReady) {
         sensor.removeResultEvent(gravityVector, onGravityVector);
         sensor.configure(gravityVector, 0, 0);
@@ -157,6 +172,24 @@ bool BHI260APSensor::init()
 
 int32_t BHI260APSensor::runOnce()
 {
+#ifdef T_LORA_PAGER
+    if (Throttle::hasElapsed(lastTiltPollLogMs, 5000)) {
+        const uint32_t now = Time::getMillis();
+        lastTiltPollLogMs = now;
+        const bool hasVector = gravityVectorCount > 0;
+        const uint32_t vectorAgeMs = hasVector ? now - lastGravityVectorMs : 0;
+        bool irqPending = false;
+#ifdef BHI260AP_INT
+        irqPending = BHI_IRQ;
+#endif
+        LOG_INFO("BHI260AP status: config=%d callback=%d ready=%d irq=%d polls=%lu callbacks=%lu invalid=%lu vectors=%lu vector_seen=%d vector_age_ms=%lu",
+                 config.display.wake_on_tap_or_motion, gravityCallbackReady, tiltWakeReady, irqPending,
+                 static_cast<unsigned long>(sensorPollCount), static_cast<unsigned long>(gravityCallbackCount),
+                 static_cast<unsigned long>(gravityInvalidPayloadCount), static_cast<unsigned long>(gravityVectorCount), hasVector,
+                 static_cast<unsigned long>(vectorAgeMs));
+    }
+#endif
+
 #ifdef BHI260AP_INT
 #ifdef T_LORA_PAGER
     if (!BHI_IRQ && !Throttle::hasElapsed(lastPollMs, MOTION_SENSOR_IRQ_KEEPALIVE_MS))
@@ -179,6 +212,9 @@ int32_t BHI260APSensor::runOnce()
 
 bool BHI260APSensor::pollSensor()
 {
+#ifdef T_LORA_PAGER
+    ++sensorPollCount;
+#endif
 #ifdef BHI260AP_INT
     BHI_IRQ = false;
     lastPollMs = Time::getMillis();
