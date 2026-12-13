@@ -17,7 +17,7 @@
 
 Meshtastic は、携帯回線やインターネットを使わず、LoRa 無線でメッセージや位置情報などをやり取りするファームウェアです。このフォークの `dev-qzss-l1s` ブランチでは、みちびきの災害・危機管理通報を受信する機能を追加し、LILYGO T-LoRa Pager の本体画面と物理キーでの操作を改良しています。
 
-- [QZSS（みちびき）の災危通報](#qzssみちびきの災危通報) · [受信設定](#衛星から受信する) · [受信表示](#受信状態を確認する) · [LoRa 転送](#lora-で近くの端末に届ける) · [M10 の再検出](#m10-を検出できないとき)
+- [QZSS（みちびき）の災危通報](#qzssみちびきの災危通報) · [受信設定](#衛星から受信する) · [機種別の切り替え](#機種別の-dcr-受信と転送の切り替え) · [受信表示](#受信状態を確認する) · [LoRa 転送](#lora-で近くの端末に届ける) · [M10 の再検出](#m10-を検出できないとき)
 - [T-LoRa Pager の操作](#t-lora-pager-の操作) · [左右ペインの移動](#左右ペインを移動する) · [チャット](#チャットの閲覧と送信) · [地図](#地図を操作する)
 - [ビルドと書き込み](#ビルドと書き込み)
 
@@ -27,13 +27,27 @@ Meshtastic は、携帯回線やインターネットを使わず、LoRa 無線�
 
 ### 衛星から受信する
 
-衛星からの受信には、L1S に対応する u-blox M10 GNSS 受信機が必要です。Pager は M10 を内蔵しており、T-Deck では対応受信機を用意します。 [LILYGO の Pager 仕様](https://wiki.lilygo.cc/products/t-lora-series/t-lora-pager/)
+衛星からの受信には、対応する L1S GNSS 受信機が必要です。実装は u-blox M10、CASIC AT6668、Airoha AG3335 に対応しています。Pager と T-Impulse Plus は M10 を内蔵しています。外付け受信機を使う場合は、機種に対応する接続と電源を用意してください。 [LILYGO の Pager 仕様](https://wiki.lilygo.cc/products/t-lora-series/t-lora-pager/)
 
 1. 端末の位置情報設定で GPS モードを `Enabled` にします。MUI のホーム画面では、GPS モジュールなしの設定になっている端末の GPS アイコンを長押しすると、GPS を有効にして再起動できます。 [Meshtastic の位置情報設定](https://meshtastic.org/docs/configuration/radio/position/)
-2. **QZSS 設定を開きます。** Pager の場合は、左メニューでホームを開き、右ペインに移動して GPS アイコンを選び、ロータリーを短く押します。歯車の `Settings` タブから `QZSS:` で始まるボタンを選ぶ方法もあります。たとえば `QZSS: On/Off` の左側は L1S 受信、右側は LoRa 転送の状態です。従来の画面メニューでは、GPS 画面の `GPS Action` から `QZSS` を開きます。
-3. **`L1S Reception` をオンにします。** 初期値はオンです。本体とアプリで読むだけの場合は、`LoRa Forwarding` をオフにして使えます。変更は切り替え時に適用されます。`Back` で設定を閉じてください。
-4. ホーム画面の `M10` が水色になっていることを確認し、空が開けた場所で受信を待ちます。GPS モードと L1S 受信が有効な間は、位置情報の更新間隔が空いても L1S の受信を続けます。
-5. **通報を読みます。** Pager では左メニューのグループ画面から `QZSS-DCR` を開きます。接続した Meshtastic アプリでも同名のチャットを確認できます。
+2. [機種別の操作](#機種別の-dcr-受信と転送の切り替え)に従って QZSS 設定を開き、**L1S 受信をオンにします。** 本体とアプリで読むだけの場合は、LoRa 転送をオフにできます。
+3. 空が開けた場所で受信を待ちます。Pager の MUI ではホーム画面の `M10` が水色になっていることも確認できます。GPS モードと L1S 受信が有効な間は、位置情報の更新間隔が空いても L1S の受信を続けます。
+4. **通報を読みます。** Pager では左メニューのグループ画面から `QZSS-DCR` を開きます。接続した Meshtastic アプリでも同名のチャットを確認できます。
+
+### 機種別の DCR 受信と転送の切り替え
+
+新規設定の初期値は L1S 受信、LoRa 転送ともにオンです。設定は端末に保存され、再起動後も維持されます。受信をオフにすると衛星からの通報の処理と転送が停止します。転送だけをオフにすると、衛星から受信した通報を端末と接続アプリで読めます。
+
+| 機種・画面                                                      | 操作                                                                                                                                                                                                                 |
+| --------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| T-LoRa Pager（MUI、`tlora-pager-tft`）                          | ホームで右ペインに移動し、GPS アイコンを選んでロータリーを短押しします。または `Settings` の `QZSS:` を選びます。`L1S Reception` と `LoRa Forwarding` をそれぞれ選んでオン・オフし、`Back` で閉じます。              |
+| T-Deck（MUI、`t-deck-tft`）                                     | ホームの GPS アイコン、または `Settings` の `QZSS:` から設定を開き、`L1S Reception` と `LoRa Forwarding` をそれぞれ切り替えます。`Back` で閉じます。                                                                 |
+| T-Impulse Plus（`t-impulse-plus`）                              | GPS 画面でタッチボタンを長押しして `GPS Action` を開き、`QZSS` を選びます。`DCR: On/Off` と `FWD: On/Off` をそれぞれ選ぶと切り替わります。`Back` で戻ります。                                                        |
+| Cardputer Advanced（`m5stack-cardputer-adv`）など従来画面の端末 | 対応 GNSS を接続し、GPS 画面で選択操作を行って `GPS Action` → `QZSS` を開きます。`DCR: On/Off` と `FWD: On/Off` をそれぞれ選んで切り替えます。                                                                       |
+| Unit C6L（`m5stack-unitc6l`）など                               | 対応 GNSS と、従来画面のメニューを操作できるディスプレイ・入力装置が必要です。使用できる場合は GPS 画面の `GPS Action` → `QZSS` で切り替えます。画面や入力装置がない構成には、この設定を切り替える操作はありません。 |
+| SenseCAP T1000-E（`tracker-t1000-e`）                           | このビルドでは DCR の受信機能を利用できず、LoRa 転送も無効化されています。切り替え操作はありません。                                                                                                                 |
+
+MUI の `QZSS: On/Off` は左が受信、右が転送の状態です。従来画面の `QZSS` メニューは対応受信機を検出した場合に操作できます。設定の保存に失敗した場合は元の状態に戻ります。
 
 衛星から直接受信した通報の送信元は、通常 `Michibiki`（短縮名 `QZSS`）です。長い通報は `(1/3)`、`(2/3)` のように分割して表示するので、番号順に読んでください。同じ通報の繰り返し受信による再表示や再通知は抑制されます。
 
@@ -61,7 +75,7 @@ Pager ではホーム画面の GPS 情報の下に、受信機、衛星数、直
 **受信と転送を行う端末**
 
 1. [衛星から受信する手順](#衛星から受信する)に従い、`L1S Reception` をオンにします。
-2. 同じ QZSS 設定で `LoRa Forwarding` をオンにします。初期値はオフです。
+2. 同じ QZSS 設定で `LoRa Forwarding`（従来画面では `FWD`）をオンにします。新規設定の初期値はオンです。
 3. 衛星から通報を受信すると、本文を `QZSS-DCR` のテキストとして送信します。転送はホップ数 0 で、送信元から LoRa が直接届く範囲が対象です。
 
 **LoRa で受け取る端末**
@@ -162,11 +176,13 @@ Pager ではホーム画面の GPS 情報の下に、受信機、衛星数、直
 
 このフォークの機能を使うには、`dev-qzss-l1s` ブランチから対象機種向けにビルドしたファームウェアが必要です。ESP32 系の Pager と T-Deck には、[Web Flasher](https://sake846.io/meshtastic/) または PlatformIO で書き込めます。Web Flasher はファームウェアファイルを別途用意して使います。 [Meshtastic 公式ビルド手順](https://meshtastic.org/docs/development/firmware/build/)
 
-| 機種                       | PlatformIO 環境   |
-| -------------------------- | ----------------- |
-| LILYGO T-LoRa Pager（MUI） | `tlora-pager-tft` |
-| LILYGO T-Deck（MUI）       | `t-deck-tft`      |
-| LILYGO T-Impulse Plus      | `t-impulse-plus`  |
+| 機種                       | PlatformIO 環境         |
+| -------------------------- | ----------------------- |
+| LILYGO T-LoRa Pager（MUI） | `tlora-pager-tft`       |
+| LILYGO T-Deck（MUI）       | `t-deck-tft`            |
+| LILYGO T-Impulse Plus      | `t-impulse-plus`        |
+| M5Stack Cardputer Advanced | `m5stack-cardputer-adv` |
+| M5Stack Unit C6L           | `m5stack-unitc6l`       |
 
 T-Impulse Plus は nRF52 系のため、この ESP32 用 Web Flasher には対応していません。
 
