@@ -39,8 +39,11 @@ static void storePagerKeyboardBacklightBrightness()
 #endif
 #include "util/ISpiLock.h"
 
-#if defined(HAS_QZSS_DCR)
+#if defined(HAS_QZSS_DCR) || defined(T_LORA_PAGER)
 #include "generated/ui_320x240/screens.h"
+#include "lvgl.h"
+#endif
+#if defined(HAS_QZSS_DCR)
 #include "generated/ui_320x240/styles.h"
 #include "gps/QzssDcr.h"
 #include "mesh/Throttle.h"
@@ -51,6 +54,28 @@ static void storePagerKeyboardBacklightBrightness()
 #if defined(T_DECK) || defined(T_LORA_PAGER)
 #include "gps/GPS.h"
 #endif
+#endif
+
+#if defined(T_LORA_PAGER)
+namespace
+{
+void updatePagerSettingsSliderHeights()
+{
+    static bool applied[3] = {};
+    lv_obj_t *panels[] = {objects.settings_brightness_panel, objects.settings_screen_timeout_panel,
+                          objects.settings_alert_buzzer_panel};
+    for (size_t i = 0; i < 3; ++i) {
+        if (applied[i] || !lv_obj_is_visible(panels[i]))
+            continue;
+        lv_obj_tree_walk(panels[i], [](lv_obj_t *obj, void *) {
+            if (lv_obj_check_type(obj, &lv_slider_class))
+                lv_obj_set_height(obj, 21);
+            return LV_OBJ_TREE_WALK_NEXT;
+        }, nullptr);
+        applied[i] = true;
+    }
+}
+} // namespace
 #endif
 
 #ifdef ARCH_PORTDUINO
@@ -1080,6 +1105,9 @@ void tft_task_handler(void *param = nullptr)
     while (true) {
         // No lock held here on purpose - device-ui guards its own SPI access.
         deviceScreen->task_handler();
+#if defined(T_LORA_PAGER)
+        updatePagerSettingsSliderHeights();
+#endif
 #if defined(HAS_QZSS_DCR)
         addQzssSettings();
 #if defined(T_DECK) || defined(T_LORA_PAGER)

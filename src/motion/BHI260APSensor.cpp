@@ -50,27 +50,47 @@ void BHI260APSensor::processGravityVector(float x, float y, float z)
     }
 
     if (screen->isScreenOn() || !hasTiltReference) {
+        const bool hadReference = hasTiltReference;
         referenceGravity[0] = x;
         referenceGravity[1] = y;
         referenceGravity[2] = z;
         hasTiltReference = true;
+        if (!hadReference)
+            LOG_DEBUG("BHI260AP tilt wake reference captured");
         return;
     }
 
     const float fromReference = referenceGravity[0] * x + referenceGravity[1] * y + referenceGravity[2] * z;
     if (fromReference <= 0.5f) {
         hasTiltReference = false;
+        LOG_INFO("BHI260AP tilt wake triggered (gravity dot=%d/1000)", static_cast<int>(fromReference * 1000));
         wakeScreen();
     }
 }
 
-void BHI260APSensor::setTiltWakeEnabled(bool)
+void BHI260APSensor::setTiltWakeEnabled(bool enabled)
 {
     constexpr uint8_t gravityVector = static_cast<uint8_t>(BoschSensorID::GRAVITY_VECTOR_WAKE_UP);
     sensor.removeResultEvent(gravityVector, onGravityVector);
-    sensor.configure(gravityVector, 0, 0);
-    tiltWakeReady = false;
     hasTiltReference = false;
+
+    if (!enabled) {
+        sensor.configure(gravityVector, 0, 0);
+        tiltWakeReady = false;
+        LOG_INFO("BHI260AP tilt wake disabled");
+        return;
+    }
+
+    const bool callbackReady = sensor.onResultEvent(gravityVector, onGravityVector, this);
+    tiltWakeReady = callbackReady && sensor.configure(gravityVector, 10.0f, 0);
+    if (!tiltWakeReady) {
+        sensor.removeResultEvent(gravityVector, onGravityVector);
+        sensor.configure(gravityVector, 0, 0);
+        LOG_WARN("BHI260AP tilt wake unavailable (sensor setup failed)");
+        return;
+    }
+
+    LOG_INFO("BHI260AP tilt wake enabled (gravity stream 10 Hz)");
 }
 #endif
 // https://github.com/lewisxhe/SensorLib/blob/master/examples/Sensors/IMU/BHI260AP_InterruptSettings/BHI260AP_InterruptSettings.ino
