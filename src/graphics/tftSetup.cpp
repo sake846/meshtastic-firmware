@@ -368,6 +368,7 @@ lv_obj_t *qzssDialog = nullptr;
 lv_obj_t *qzssSettingsLabel = nullptr;
 lv_group_t *qzssGroup = nullptr;
 std::vector<std::pair<lv_indev_t *, lv_group_t *>> qzssPreviousGroups;
+bool qzssClosing = false;
 #if defined(T_DECK) || defined(T_LORA_PAGER)
 lv_obj_t *qzssRescanButton = nullptr;
 lv_obj_t *qzssRescanButtonLabel = nullptr;
@@ -379,9 +380,121 @@ lv_obj_t *rescanPopupConfirm = nullptr;
 lv_obj_t *rescanPopupCancel = nullptr;
 lv_group_t *rescanPopupGroup = nullptr;
 std::vector<std::pair<lv_indev_t *, lv_group_t *>> rescanPopupPreviousGroups;
+bool rescanClosing = false;
 bool rescanInProgress = false;
 uint32_t rescanStartedAtMs = 0;
 #endif
+
+void recordPreviousGroup(std::vector<std::pair<lv_indev_t *, lv_group_t *>> &saved, lv_indev_t *input, lv_group_t *group)
+{
+    for (auto &[existingInput, existingGroup] : saved) {
+        if (existingInput == input) {
+            existingGroup = group;
+            return;
+        }
+    }
+    saved.emplace_back(input, group);
+}
+
+void defocusGroup(lv_group_t *group)
+{
+    if (!group)
+        return;
+    if (lv_obj_t *focused = lv_group_get_focused(group)) {
+        lv_obj_remove_state(focused, static_cast<lv_state_t>(LV_STATE_FOCUSED | LV_STATE_FOCUS_KEY));
+        lv_obj_send_event(focused, LV_EVENT_DEFOCUSED, nullptr);
+        lv_obj_invalidate(focused);
+    }
+}
+
+void restoreFocusVisual(lv_group_t *group, lv_indev_t *indev)
+{
+    if (!group)
+        return;
+    lv_obj_t *focused = lv_group_get_focused(group);
+    if (!focused && lv_group_get_obj_count(group) > 0) {
+        focused = lv_group_get_obj_by_index(group, 0);
+        if (focused)
+            lv_group_focus_obj(focused);
+    }
+    if (focused) {
+        lv_obj_add_state(focused, static_cast<lv_state_t>(LV_STATE_FOCUSED | LV_STATE_FOCUS_KEY));
+        if (indev)
+            lv_obj_send_event(focused, LV_EVENT_FOCUSED, indev);
+        lv_obj_invalidate(focused);
+    }
+}
+
+void syncQzssModalFocus()
+{
+    const bool hasQzss = qzssDialog && !qzssClosing && qzssGroup;
+#if defined(T_DECK) || defined(T_LORA_PAGER)
+    const bool hasRescan = rescanPopup && !rescanClosing && rescanPopupGroup;
+#else
+    constexpr bool hasRescan = false;
+#endif
+    if (!hasQzss && !hasRescan)
+        return;
+
+    const bool onMainScreen = objects.main_screen && lv_screen_active() == objects.main_screen;
+    if (!onMainScreen) {
+        if (hasQzss && !lv_obj_has_flag(qzssDialog, LV_OBJ_FLAG_HIDDEN))
+            lv_obj_add_flag(qzssDialog, LV_OBJ_FLAG_HIDDEN);
+#if defined(T_DECK) || defined(T_LORA_PAGER)
+        if (hasRescan && !lv_obj_has_flag(rescanPopup, LV_OBJ_FLAG_HIDDEN))
+            lv_obj_add_flag(rescanPopup, LV_OBJ_FLAG_HIDDEN);
+#endif
+        return;
+    }
+
+    bool revealed = false;
+    if (hasQzss && lv_obj_has_flag(qzssDialog, LV_OBJ_FLAG_HIDDEN)) {
+        lv_obj_remove_flag(qzssDialog, LV_OBJ_FLAG_HIDDEN);
+        revealed = true;
+    }
+#if defined(T_DECK) || defined(T_LORA_PAGER)
+    if (hasRescan && lv_obj_has_flag(rescanPopup, LV_OBJ_FLAG_HIDDEN)) {
+        lv_obj_remove_flag(rescanPopup, LV_OBJ_FLAG_HIDDEN);
+        revealed = true;
+    }
+    lv_group_t *targetGroup = hasRescan ? rescanPopupGroup : qzssGroup;
+#else
+    lv_group_t *targetGroup = qzssGroup;
+#endif
+
+    bool rebound = false;
+    lv_indev_t *primaryIndev = nullptr;
+    for (auto *input = lv_indev_get_next(nullptr); input; input = lv_indev_get_next(input)) {
+        const auto type = lv_indev_get_type(input);
+        if (type != LV_INDEV_TYPE_KEYPAD && type != LV_INDEV_TYPE_ENCODER)
+            continue;
+        if (!primaryIndev || type == LV_INDEV_TYPE_KEYPAD)
+            primaryIndev = input;
+        lv_group_t *currentGroup = lv_indev_get_group(input);
+        if (currentGroup == targetGroup)
+            continue;
+        defocusGroup(currentGroup);
+#if defined(T_DECK) || defined(T_LORA_PAGER)
+        if (hasRescan) {
+            if (hasQzss) {
+                if (currentGroup != qzssGroup)
+                    recordPreviousGroup(qzssPreviousGroups, input, currentGroup);
+                recordPreviousGroup(rescanPopupPreviousGroups, input, qzssGroup);
+            } else {
+                recordPreviousGroup(rescanPopupPreviousGroups, input, currentGroup);
+            }
+        } else
+#endif
+        {
+            recordPreviousGroup(qzssPreviousGroups, input, currentGroup);
+        }
+        lv_indev_set_group(input, targetGroup);
+        rebound = true;
+    }
+
+    if (revealed || rebound)
+        restoreFocusVisual(targetGroup, primaryIndev);
+}
 
 void updateQzssSettingsLabel()
 {
@@ -392,7 +505,8 @@ void updateQzssSettingsLabel()
 #if defined(T_DECK) || defined(T_LORA_PAGER)
 void closeRescanPopup()
 {
-    if (rescanPopup && !lv_obj_has_flag(rescanPopup, LV_OBJ_FLAG_HIDDEN)) {
+    if (rescanPopup && !rescanClosing) {
+        rescanClosing = true;
         lv_obj_add_flag(rescanPopup, LV_OBJ_FLAG_HIDDEN);
         lv_obj_delete_async(rescanPopup);
     }
@@ -470,10 +584,13 @@ void ensureRescanPopup()
         lv_label_set_long_mode(rescanPopupLabel, LV_LABEL_LONG_WRAP);
         lv_obj_align(rescanPopupLabel, LV_ALIGN_TOP_MID, 0, 26);
 
+        rescanClosing = false;
         for (auto *input = lv_indev_get_next(nullptr); input; input = lv_indev_get_next(input)) {
             const auto type = lv_indev_get_type(input);
             if (type == LV_INDEV_TYPE_KEYPAD || type == LV_INDEV_TYPE_ENCODER) {
-                rescanPopupPreviousGroups.emplace_back(input, lv_indev_get_group(input));
+                lv_group_t *currentGroup = lv_indev_get_group(input);
+                defocusGroup(currentGroup);
+                recordPreviousGroup(rescanPopupPreviousGroups, input, currentGroup);
                 lv_indev_set_group(input, rescanPopupGroup);
             }
         }
@@ -483,11 +600,13 @@ void ensureRescanPopup()
             rescanPopup,
             [](lv_event_t *) {
                 for (const auto &[input, group] : rescanPopupPreviousGroups) {
-                    lv_indev_set_group(input, group);
-                    if (group && lv_group_get_focused(group))
-                        lv_obj_add_state(lv_group_get_focused(group), LV_STATE_FOCUSED);
+                    if (lv_indev_get_group(input) == rescanPopupGroup) {
+                        lv_indev_set_group(input, group);
+                        restoreFocusVisual(group, input);
+                    }
                 }
                 rescanPopupPreviousGroups.clear();
+                rescanClosing = false;
                 lv_group_delete(rescanPopupGroup);
                 rescanPopupGroup = nullptr;
                 rescanPopup = nullptr;
@@ -536,7 +655,7 @@ void updateRescanStatus()
 
     rescanInProgress = false;
     updateRescanButton();
-    if (!rescanPopup || lv_obj_has_flag(rescanPopup, LV_OBJ_FLAG_HIDDEN))
+    if (!rescanPopup || rescanClosing)
         return;
 
     if (status == GPS::M10ResetStatus::Complete) {
@@ -618,8 +737,11 @@ void showM10ResetConfirmation()
 
 void closeQzssDialog()
 {
-    if (qzssDialog)
+    if (qzssDialog && !qzssClosing) {
+        qzssClosing = true;
+        lv_obj_add_flag(qzssDialog, LV_OBJ_FLAG_HIDDEN);
         lv_obj_delete_async(qzssDialog);
+    }
 }
 
 void closeQzssOnEscape(lv_event_t *event)
@@ -691,6 +813,7 @@ void openQzssSettings(lv_event_t *event)
     if (qzssDialog)
         return;
 
+    qzssClosing = false;
     qzssGroup = lv_group_create();
     qzssDialog = lv_obj_create(lv_layer_top());
     lv_obj_remove_style_all(qzssDialog);
@@ -794,22 +917,30 @@ void openQzssSettings(lv_event_t *event)
     lv_obj_add_event_cb(back, closeQzssOnCancel, LV_EVENT_CANCEL, nullptr);
     lv_obj_add_event_cb(back, closeQzssOnCancel, LV_EVENT_CLICKED, nullptr);
 
+    lv_indev_t *primaryIndev = nullptr;
     for (auto *input = lv_indev_get_next(nullptr); input; input = lv_indev_get_next(input)) {
         const auto type = lv_indev_get_type(input);
         if (type == LV_INDEV_TYPE_KEYPAD || type == LV_INDEV_TYPE_ENCODER) {
-            qzssPreviousGroups.emplace_back(input, lv_indev_get_group(input));
+            if (!primaryIndev || type == LV_INDEV_TYPE_KEYPAD)
+                primaryIndev = input;
+            lv_group_t *currentGroup = lv_indev_get_group(input);
+            defocusGroup(currentGroup);
+            recordPreviousGroup(qzssPreviousGroups, input, currentGroup);
             lv_indev_set_group(input, qzssGroup);
         }
     }
+    restoreFocusVisual(qzssGroup, primaryIndev);
     lv_obj_add_event_cb(
         qzssDialog,
         [](lv_event_t *) {
             for (const auto &[input, group] : qzssPreviousGroups) {
-                lv_indev_set_group(input, group);
-                if (group && lv_group_get_focused(group))
-                    lv_obj_add_state(lv_group_get_focused(group), LV_STATE_FOCUSED);
+                if (lv_indev_get_group(input) == qzssGroup) {
+                    lv_indev_set_group(input, group);
+                    restoreFocusVisual(group, input);
+                }
             }
             qzssPreviousGroups.clear();
+            qzssClosing = false;
 #if defined(T_DECK) || defined(T_LORA_PAGER)
             qzssRescanButton = nullptr;
             qzssRescanButtonLabel = nullptr;
@@ -954,6 +1085,7 @@ void tft_task_handler(void *param = nullptr)
 #if defined(T_DECK) || defined(T_LORA_PAGER)
         updateRescanStatus();
 #endif
+        syncQzssModalFocus();
 #endif
         deviceScreen->sleep();
     }

@@ -1408,7 +1408,7 @@ bool GPS::setup()
 #endif
             l1sReceptionSupported.store(supportsL1s);
             if (supportsL1s) {
-                QzssDcr::setupChannel();
+                QzssDcr::ensureChannelIfEnabled();
                 qzssDcrConfigPending.store(true);
             }
 #endif

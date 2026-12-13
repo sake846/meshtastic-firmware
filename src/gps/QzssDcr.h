@@ -26,7 +26,8 @@ struct SatelliteReceptionStatus {
 
 enum class DiagnosticSource : uint8_t { UbloxM10, AirohaAg3335, CasicAt6668 };
 
-bool setupChannel();
+bool setupChannel(bool createIfMissing);
+void ensureChannelIfEnabled();
 void begin();
 bool isEnabled();
 bool isForwardingEnabled();

@@ -3396,6 +3396,14 @@ bool processAirohaL1sMessage(uint8_t prn, uint8_t messageType, const uint8_t *da
 {
     if (!data || (messageType != 43 && messageType != 44))
         return false;
+    if (messageType == 44) {
+        bool allZero = (data[26] & 0xF0) == 0;
+        for (unsigned i = 0; i < 26 && allZero; ++i)
+            allZero = data[i] == 0;
+        if (allZero)
+            return false;
+    }
+
     uint8_t svId = prn;
     if (prn >= 183 && prn <= 192)
         svId = static_cast<uint8_t>(prn - 182);
@@ -3485,10 +3493,15 @@ void handleQzqsmMessage(uint8_t satelliteId, const uint8_t *frame, std::size_t l
     }
 
     uint8_t svId = 0;
-    if (satelliteId <= 10)
+    if (satelliteId <= 10) {
         svId = satelliteId == 0 ? 10 : satelliteId;
-    else if (satelliteId >= 55)
+    } else if (satelliteId >= 55 && satelliteId <= 64) {
         svId = static_cast<uint8_t>(satelliteId - 54);
+    } else if (satelliteId >= 183 && satelliteId <= 192) {
+        svId = static_cast<uint8_t>(satelliteId - 182);
+    } else if (satelliteId >= 193 && satelliteId <= 202) {
+        svId = static_cast<uint8_t>(satelliteId - 192);
+    }
     if (svId == 0 || svId > MAX_MICHIBIKI_SV_ID) {
         ++qzqsmFormatErrors;
         return;
@@ -3523,7 +3536,8 @@ void recordQzqsmParseError(bool checksumError)
 
 void begin()
 {
-    setupChannel();
+    setupChannel(false);
+    ensureChannelIfEnabled();
     if (!chatBuffers) {
 #if defined(ARCH_ESP32) && defined(BOARD_HAS_PSRAM)
         if (auto *memory = ps_malloc(sizeof(ChatBuffers)))
@@ -3629,24 +3643,31 @@ void handleMeshText(const meshtastic_MeshPacket &packet)
     wakeForwarding();
 }
 
-bool setupChannel()
+bool setupChannel(bool createIfMissing)
 {
     loadSettings();
     if (channelFile.channels_count == 0)
         return false;
+    if (channelIndex != NO_CHANNEL)
+        return true;
 
     for (ChannelIndex i = 0; i < channelFile.channels_count; ++i) {
         meshtastic_Channel &channel = channels.getByIndex(i);
         if (channel.has_settings && std::strcmp(channel.settings.name, CHANNEL_NAME) == 0) {
-            channelIndex = i;
             if (channel.role == meshtastic_Channel_Role_DISABLED) {
+                if (!createIfMissing)
+                    return false;
                 channel.role = meshtastic_Channel_Role_SECONDARY;
                 channels.onConfigChanged();
                 nodeDB->saveToDisk(SEGMENT_CHANNELS);
             }
+            channelIndex = i;
             return true;
         }
     }
+
+    if (!createIfMissing)
+        return false;
 
     for (ChannelIndex i = 0; i < channelFile.channels_count; ++i) {
         meshtastic_Channel &channel = channels.getByIndex(i);
@@ -3668,6 +3689,13 @@ bool setupChannel()
 
     LOG_WARN("No unused channel for QZSS DCR messages");
     return false;
+}
+
+void ensureChannelIfEnabled()
+{
+    if (!isEnabled() || channelIndex != NO_CHANNEL)
+        return;
+    setupChannel(true);
 }
 
 bool isEnabled()
@@ -3895,6 +3923,8 @@ bool setEnabled(bool value)
     }
     if (!value)
         cancelForwarding.store(true);
+    else
+        ensureChannelIfEnabled();
     hasCapturedSatellite.store(false);
     hasSatelliteReport.store(false);
     for (auto &satellite : qzssSatelliteData)

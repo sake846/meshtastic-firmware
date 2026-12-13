@@ -97,7 +97,7 @@ class Parser {
             if (line[i] < '0' || line[i] > '9')
                 return Result::BadFormat;
             satelliteId = satelliteId * 10 + line[i] - '0';
-            if (satelliteId > 63)
+            if (satelliteId > 202)
                 return Result::BadFormat;
         }
 
