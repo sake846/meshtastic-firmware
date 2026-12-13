@@ -2144,6 +2144,11 @@ struct DcrRegionalWarnings {
     unsigned recordBit(unsigned i) const { return firstBit + i * (warningBits + regionBits); }
     uint32_t warning(const uint8_t *frame, unsigned i) const { return getBits(frame, recordBit(i), warningBits); }
     uint64_t region(const uint8_t *frame, unsigned i) const { return getBits64(frame, recordBit(i) + warningBits, regionBits); }
+
+    bool hasUnknownCode(uint32_t warning, uint64_t region) const
+    {
+        return region && (!dcrName(regionTable, region, nullptr) || !dcrName(warningTable, warning, nullptr));
+    }
 };
 
 constexpr DcrRegionalWarnings DCR_WEATHER{
@@ -2158,7 +2163,7 @@ bool logUnknownDcrMarineCodes(const uint8_t *frame, uint8_t prn)
     for (unsigned i = 0; i < DCR_MARINE.count; ++i) {
         const unsigned region = DCR_MARINE.region(frame, i);
         const unsigned warning = DCR_MARINE.warning(frame, i);
-        if (region && (!dcrName(DCR_MARINE.regionTable, region, nullptr) || !dcrName(DCR_MARINE.warningTable, warning, nullptr))) {
+        if (DCR_MARINE.hasUnknownCode(warning, region)) {
             LOG_WARN("AG3335 MT43 marine unknown code PRN%u record=%u warning=%u region=%u", static_cast<unsigned>(prn), i + 1,
                      warning, region);
             unknown = true;
@@ -2300,7 +2305,12 @@ bool formatDcrMessage(const uint8_t *frame, DecodedQzssMessages &messages, const
     if (headerLength < 0 || static_cast<size_t>(headerLength) >= sizeof(header))
         return false;
     DcrChat chat(messages, header);
-    if (debug.possibleReceptionError() && !chat.appendText(POSSIBLE_RECEPTION_ERROR_TEXT, /*keepTogether=*/true))
+    bool possibleReceptionError = debug.possibleReceptionError();
+    if (debug.showInChat && regional) {
+        for (unsigned i = 0; i < regional->count && !possibleReceptionError; ++i)
+            possibleReceptionError = regional->hasUnknownCode(regional->warning(frame, i), regional->region(frame, i));
+    }
+    if (possibleReceptionError && !chat.appendText(POSSIBLE_RECEPTION_ERROR_TEXT, /*keepTogether=*/true))
         return false;
     if (std::strcmp(name, category) != 0 && !chat.appendText(name))
         return false;

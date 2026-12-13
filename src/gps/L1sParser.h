@@ -5,7 +5,7 @@
 #include <cstring>
 
 #include "GPSLog.h"
-#ifdef T1000E_GNSS_BRIDGE
+#ifdef TRACKER_T1000_E
 #include "UptimeClock.h"
 #include "mesh/Throttle.h"
 #endif
@@ -20,7 +20,7 @@ struct Message
     bool complete = false;
     bool frame2017Received = false;
     bool validFrame2017 = false;
-#ifdef T1000E_GNSS_BRIDGE
+#ifdef TRACKER_T1000_E
     bool hasDebugRecord = false;
     uint8_t debugByte = 0;
 #endif
@@ -34,7 +34,7 @@ class Parser
         message.complete = false;
         message.frame2017Received = false;
         message.validFrame2017 = false;
-#ifdef T1000E_GNSS_BRIDGE
+#ifdef TRACKER_T1000_E
         message.hasDebugRecord = false;
         message.debugByte = 0;
         if (skipBytes) {
@@ -89,7 +89,7 @@ class Parser
 
         if (frameSize == 6 && (frame[5] != 0 || frame[4] > MAX_PAYLOAD_SIZE)) {
             message.frame2017Received = frame[2] == 0xE1 && frame[3] == 0x07;
-#ifdef T1000E_GNSS_BRIDGE
+#ifdef TRACKER_T1000_E
             const unsigned payloadSize = frame[4] | (unsigned(frame[5]) << 8);
             if (!message.frame2017Received && payloadSize <= 4096) {
                 skipBytes = payloadSize + 3;
@@ -108,7 +108,7 @@ class Parser
             return true;
 
         const bool validFrame = frame[7 + frame[4]] == 0xAA && frame[8 + frame[4]] == 0x44 && hasValidChecksum();
-#ifdef T1000E_GNSS_BRIDGE
+#ifdef TRACKER_T1000_E
         if (validFrame && frame[3] == 0x0C) {
             if (frame[2] == 0x03 && frame[4] == 1) {
                 currentDebug.status = frame[6];
@@ -126,7 +126,7 @@ class Parser
         }
 #endif
         if (frame[2] == 0xE1 && frame[3] == 0x07) {
-#ifdef T1000E_GNSS_BRIDGE
+#ifdef TRACKER_T1000_E
             releasePendingMessage(message);
             currentDebug.hasStatus = false;
 #endif
@@ -135,7 +135,7 @@ class Parser
             message.frame2017Received = true;
             message.validFrame2017 = validFrame;
             if (validFrame && frame[4] == L1S_PAYLOAD_SIZE && frame[6] != 0 && (frame[7] == 43 || frame[7] == 44)) {
-#ifdef T1000E_GNSS_BRIDGE
+#ifdef TRACKER_T1000_E
                 const bool defer = detailedDebug || message.complete;
                 if (defer) {
                     pendingSince = Time::getMillis();
@@ -162,7 +162,7 @@ class Parser
         return true;
     }
 
-#ifdef T1000E_GNSS_BRIDGE
+#ifdef TRACKER_T1000_E
     bool takeExpiredMessage(Message &message)
     {
         if (!pendingMessage.complete || !Throttle::hasElapsed(pendingSince, DEBUG_WAIT_MS))
@@ -215,7 +215,7 @@ class Parser
         message.complete = true;
     }
 
-#ifdef T1000E_GNSS_BRIDGE
+#ifdef TRACKER_T1000_E
     static constexpr unsigned DEBUG_CONTEXT = 3;
     static constexpr uint32_t DEBUG_WAIT_MS = 1200;
     struct DebugRecord {
