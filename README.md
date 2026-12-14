@@ -156,10 +156,16 @@ Pager ではホーム画面の GPS 情報の下に、受信機、衛星数、直
 2. 物理キーで地図を移動・拡大縮小できます。ロータリーで画面上の矢印や拡大・縮小ボタンを選び、押して操作することもできます。
 3. 地図のスタイルやタイルの明るさ・コントラストを変えるには、左メニューに戻って地図アイコンを長押しします。
 
-| キー                  | 動作                    |
-| --------------------- | ----------------------- |
-| `W` / `A` / `S` / `D` | 上 / 左 / 下 / 右へ移動 |
-| `E` / `Q`             | 拡大 / 縮小             |
+| キー      | 動作               |
+| --------- | ------------------ |
+| `W` / `K` | 上へ移動           |
+| `A` / `H` | 左へ移動           |
+| `S` / `J` | 下へ移動           |
+| `D` / `L` | 右へ移動           |
+| `R` / `U` | 拡大               |
+| `F` / `I` | 縮小               |
+| `E` / `Y` | GPS 追従の切り替え |
+| `C` / `O` | ホーム位置へ戻る   |
 
 自分の位置に地図を追従させたいときは、測位後に地図上の GPS ボタンを切り替えます。地図を自由に動かすときは追従をオフにします。
 
@@ -185,6 +191,42 @@ Pager ではホーム画面の GPS 情報の下に、受信機、衛星数、直
 | M5Stack Unit C6L           | `m5stack-unitc6l`       |
 
 T-Impulse Plus は nRF52 系のため、この ESP32 用 Web Flasher には対応していません。
+
+### プレリリースのイメージを書き込む
+
+[2.8.3.addfb4b プレリリース](https://github.com/sake846/meshtastic-firmware/releases/tag/2.8.3.addfb4b) の `Assets` から機種に合ったファイルをダウンロードします。T-1000E は必ず T-1000E 用のイメージを使用してください。
+
+| 機種               | ダウンロードするファイル                           | チップ   |
+| ------------------ | -------------------------------------------------- | -------- |
+| T-DECK Plus        | `firmware-t-deck-tft-2.8.3.addfb4b.bin`            | ESP32-S3 |
+| T-LoRa Pager       | `firmware-tlora-pager-tft-2.8.3.addfb4b.bin`       | ESP32-S3 |
+| Cardputer Advanced | `firmware-m5stack-cardputer-adv-2.8.3.addfb4b.bin` | ESP32-S3 |
+| Unit C6L           | `firmware-m5stack-unitc6l-2.8.3.addfb4b.bin`       | ESP32-C6 |
+| SenseCAP T1000-E   | `firmware-tracker-t1000-e-2.8.3.addfb4b.uf2`       | nRF52840 |
+
+ダウンロードしたファイルは、添付の `SHA256SUMS-2.8.3.addfb4b.txt` と照合できます。Windows では `Get-FileHash <ファイル名> -Algorithm SHA256` でハッシュを確認します。
+
+ESP32 の `.bin` はアプリ領域用のイメージです。Web Flasher から書き込む場合は、Chrome または Edge で[Web Flasher](https://flasher.meshtastic.org/)を開きます。
+
+1. データ通信対応の USB ケーブルで端末を接続し、Web Flasher で対象機種を選びます。
+2. `Upload your own firmware release zip or bin` を選び、上の表にある機種別 `.bin` を指定します。
+3. 通常の `Flash` / `Update` を実行し、ブラウザーのシリアルポート選択で端末を選びます。`Erase Flash` は選ばないでください。
+4. 書き込み完了後、端末が再起動するまで待ちます。
+
+通常の更新ではアプリ領域 `0x10000` に書き込み、設定を消去しません。Pager、Cardputer、C6L でも同じ手順で、それぞれ表に記載したファイルを選びます。
+
+### esptool で直接書き込む
+
+Web Flasher を使わない場合は、esptool でアプリ領域 `0x10000` に書き込みます。`COM5` とファイル名を接続先・機種に合わせて変更します。`0x0` への書き込みや全消去は行わないでください。
+
+```sh
+python -m esptool --chip esp32s3 --port COM5 write-flash 0x10000 firmware-t-deck-tft-2.8.3.addfb4b.bin
+python -m esptool --chip esp32c6 --port COM5 write-flash 0x10000 firmware-m5stack-unitc6l-2.8.3.addfb4b.bin
+```
+
+esptool が未導入なら `python -m pip install esptool` で導入します。Pager と Cardputer では表の機種別ファイル名に置き換えます。
+
+T1000-E は USB データケーブルを接続し、ボタンを押したまま起動して約 3 秒保持します。`T1000-E` のドライブが表示されたら、ダウンロードした `.uf2` をドライブにコピーし、書き込みと再起動が終わるまでケーブルを抜かないでください。Seeed 版の旧ブートローダーではボタン操作でドライブが出ない場合があります。その場合は[Meshtastic の T1000-E 書き込み手順](https://meshtastic.org/docs/hardware/devices/seeed-studio/sensecap/card-tracker/#flashing)を確認してください。リリースに含まれる `.hex` と `.zip` はこのドラッグ＆ドロップ手順には使いません。 [Seeed の手順](https://wiki.seeedstudio.com/sensecap_t1000_e/#flash-firmware)
 
 ### Pager の MUI 版をビルドする
 
