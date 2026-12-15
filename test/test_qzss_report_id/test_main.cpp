@@ -1,15 +1,19 @@
 // Satellite repeats must retain the same internal ID when the satellite
 // designation changes. LoRa peers must derive their shared hash from the
-// ordered chat parts alone, including when restoring a chat with an old ID
+// ordered chat parts alone, including when receiving a chat with an old ID
 // suffix. Changing the text, order or part boundaries must change that hash.
+// RecentReports in src/gps/QzssRecentReports.h must expire both lookups 15 s
+// after the first copy, so repeated receptions cannot indefinitely hide a report.
 
 #include "TestUtil.h"
+#include "gps/QzssRecentReports.h"
 #include "gps/QzssReportId.h"
 #include <cstdlib>
 
 using QzssDcr::ChatHash;
 using QzssDcr::ChatPart;
 using QzssDcr::parseChatPart;
+using QzssDcr::RecentReports;
 using QzssDcr::reportId;
 
 void test_mt43_hash_ignores_framing_and_keeps_alert_fields()
@@ -109,6 +113,40 @@ void test_chat_hash_keeps_text_order_and_part_boundaries()
     TEST_ASSERT_TRUE(original.value() != differentBoundary.value());
 }
 
+void test_recent_report_expires_from_first_reception()
+{
+    RecentReports reports;
+    constexpr uint64_t fingerprint = 10;
+    constexpr uint64_t satelliteId = 20;
+    constexpr uint64_t firstSeen = UINT32_MAX - 100;
+    auto &first = reports.remember(fingerprint, firstSeen);
+    first.satelliteId = satelliteId;
+    first.hasSatelliteId = true;
+    first.onLoRa = true;
+    first.displayComplete = true;
+
+    TEST_ASSERT_TRUE(&first == &reports.remember(fingerprint, firstSeen + 1000));
+    TEST_ASSERT_TRUE(&first == reports.find(fingerprint, firstSeen + 15000));
+    TEST_ASSERT_TRUE(&first == reports.findBySatelliteId(satelliteId, firstSeen + 15000));
+    TEST_ASSERT_NULL(reports.find(fingerprint, firstSeen + 15001));
+    TEST_ASSERT_NULL(reports.findBySatelliteId(satelliteId, firstSeen + 15001));
+
+    auto &next = reports.remember(fingerprint, firstSeen + 15001);
+    TEST_ASSERT_FALSE(next.displayComplete);
+    TEST_ASSERT_FALSE(next.onLoRa);
+    TEST_ASSERT_NULL(reports.find(fingerprint, firstSeen + 15001 + (uint64_t{1} << 32)));
+}
+
+void test_changed_report_is_visible_inside_window()
+{
+    RecentReports reports;
+    reports.remember(10, 0).displayComplete = true;
+
+    TEST_ASSERT_NULL(reports.find(11, 1));
+    TEST_ASSERT_FALSE(reports.remember(11, 1).displayComplete);
+    TEST_ASSERT_TRUE(reports.remember(10, 2).displayComplete);
+}
+
 void setup()
 {
     initializeTestEnvironment();
@@ -119,6 +157,8 @@ void setup()
     RUN_TEST(test_rejects_invalid_chat_parts);
     RUN_TEST(test_legacy_final_suffix_does_not_change_chat_hash);
     RUN_TEST(test_chat_hash_keeps_text_order_and_part_boundaries);
+    RUN_TEST(test_recent_report_expires_from_first_reception);
+    RUN_TEST(test_changed_report_is_visible_inside_window);
     std::exit(UNITY_END());
 }
 
