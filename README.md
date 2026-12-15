@@ -9,7 +9,7 @@
 <p>
   <a href="https://meshtastic.org/">Meshtastic 公式サイト</a> ·
   <a href="https://meshtastic.org/docs/">公式ドキュメント</a> ·
-  <a href="https://sake846.io/meshtastic/">Web Flasher</a> ·
+  <a href="https://sake846.github.io/meshtastic/">Web Flasher</a> ·
   <a href="https://github.com/meshtastic/firmware">フォーク元</a>
 </p>
 
@@ -180,7 +180,7 @@ Pager ではホーム画面の GPS 情報の下に、受信機、衛星数、直
 
 ## ビルドと書き込み
 
-このフォークの機能を使うには、`dev-qzss-l1s` ブランチから対象機種向けにビルドしたファームウェアが必要です。ESP32 系の Pager と T-Deck には、[Web Flasher](https://sake846.io/meshtastic/) または PlatformIO で書き込めます。Web Flasher はファームウェアファイルを別途用意して使います。 [Meshtastic 公式ビルド手順](https://meshtastic.org/docs/development/firmware/build/)
+このフォークの機能を使うには、`dev-qzss-l1s` ブランチから対象機種向けにビルドしたファームウェアが必要です。ESP32 系の Pager と T-Deck には、[Web Flasher](https://sake846.github.io/meshtastic/) または PlatformIO で書き込めます。Web Flasher はファームウェアファイルを別途用意して使います。 [Meshtastic 公式ビルド手順](https://meshtastic.org/docs/development/firmware/build/)
 
 | 機種                       | PlatformIO 環境         |
 | -------------------------- | ----------------------- |
@@ -240,7 +240,7 @@ pio run -e tlora-pager-tft
 ### Web Flasher で書き込む
 
 1. 上記の手順などで対象機種のファームウェアを用意します。Pager のビルドでは `.pio/build/tlora-pager-tft/firmware.factory.bin` が生成されます。
-2. パソコンの Chrome または Edge で [Web Flasher](https://sake846.io/meshtastic/) を開き、データ通信対応の USB ケーブルで端末を接続します。
+2. パソコンの Chrome または Edge で [Web Flasher](https://sake846.github.io/meshtastic/) を開き、データ通信対応の USB ケーブルで端末を接続します。
 3. `ファイルを選択` から対象機種の `firmware.factory.bin` を選びます。ファイル一覧で対象と書き込みオフセット `0x0` を確認します。
 4. `ポート選択` で端末を選び、`フラッシュ書き込み開始` を押します。完了後、端末が起動することを確認します。
 
