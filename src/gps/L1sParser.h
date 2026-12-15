@@ -20,23 +20,17 @@ struct Message
     bool complete = false;
     bool frame2017Received = false;
     bool validFrame2017 = false;
-#ifdef TRACKER_T1000_E
-    bool hasDebugRecord = false;
-    uint8_t debugByte = 0;
-#endif
 };
 
 class Parser
 {
   public:
-    bool feed(uint8_t value, Message &message, [[maybe_unused]] bool detailedDebug = false)
+    bool feed(uint8_t value, Message &message)
     {
         message.complete = false;
         message.frame2017Received = false;
         message.validFrame2017 = false;
 #ifdef TRACKER_T1000_E
-        message.hasDebugRecord = false;
-        message.debugByte = 0;
         if (skipBytes) {
             if (skipBytes > 2 && !escaped && value == 0x77) {
                 escaped = true;
@@ -90,6 +84,8 @@ class Parser
         if (frameSize == 6 && (frame[5] != 0 || frame[4] > MAX_PAYLOAD_SIZE)) {
             message.frame2017Received = frame[2] == 0xE1 && frame[3] == 0x07;
 #ifdef TRACKER_T1000_E
+            if (message.frame2017Received)
+                pendingMessage.complete = false;
             const unsigned payloadSize = frame[4] | (unsigned(frame[5]) << 8);
             if (!message.frame2017Received && payloadSize <= 4096) {
                 skipBytes = payloadSize + 3;
@@ -109,26 +105,16 @@ class Parser
 
         const bool validFrame = frame[7 + frame[4]] == 0xAA && frame[8 + frame[4]] == 0x44 && hasValidChecksum();
 #ifdef TRACKER_T1000_E
-        if (validFrame && frame[3] == 0x0C) {
-            if (frame[2] == 0x03 && frame[4] == 1) {
-                currentDebug.status = frame[6];
-                currentDebug.hasStatus = true;
-            } else if (frame[2] == 0x04 && frame[4] == L1S_PAYLOAD_SIZE) {
-                if (matchesPendingMessage()) {
-                    std::memcpy(currentDebug.payload, frame + 6, L1S_PAYLOAD_SIZE);
-                    releasePendingMessage(message);
-                    message.hasDebugRecord = true;
-                    message.debugByte = currentDebug.payload[2];
-                } else {
-                    currentDebug.hasStatus = false;
-                }
-            }
+        // Only a matching zero status releases the report to the decoder and its duplicate cache.
+        if (validFrame && frame[2] == 0x04 && frame[3] == 0x0C && frame[4] == L1S_PAYLOAD_SIZE && matchesPendingMessage()) {
+            if (frame[8] == 0)
+                message = pendingMessage;
+            pendingMessage.complete = false;
         }
 #endif
         if (frame[2] == 0xE1 && frame[3] == 0x07) {
 #ifdef TRACKER_T1000_E
-            releasePendingMessage(message);
-            currentDebug.hasStatus = false;
+            pendingMessage.complete = false;
 #endif
             if (wireSize && (!validFrame || frame[7] == 43 || frame[7] == 44))
                 logWireFrame(validFrame);
@@ -136,14 +122,8 @@ class Parser
             message.validFrame2017 = validFrame;
             if (validFrame && frame[4] == L1S_PAYLOAD_SIZE && frame[6] != 0 && (frame[7] == 43 || frame[7] == 44)) {
 #ifdef TRACKER_T1000_E
-                const bool defer = detailedDebug || message.complete;
-                if (defer) {
-                    pendingSince = Time::getMillis();
-                    currentDebug.hour = frame[8];
-                    currentDebug.minute = frame[9];
-                    currentDebug.second = frame[12];
-                }
-                fillMessage(defer ? pendingMessage : message);
+                pendingSince = Time::getMillis();
+                fillMessage(pendingMessage);
 #else
                 fillMessage(message);
 #endif
@@ -161,40 +141,6 @@ class Parser
         reset();
         return true;
     }
-
-#ifdef TRACKER_T1000_E
-    bool takeExpiredMessage(Message &message)
-    {
-        if (!pendingMessage.complete || !Throttle::hasElapsed(pendingSince, DEBUG_WAIT_MS))
-            return false;
-        releasePendingMessage(message);
-        return true;
-    }
-
-    void finishMessage(const Message &message, bool unknownMarineCode)
-    {
-        if (unknownMarineCode) {
-            for (unsigned i = 0; i < historyCount; ++i)
-                logDebugRecord(debugHistory[(historyNext + DEBUG_CONTEXT - historyCount + i) % DEBUG_CONTEXT], "before");
-            followingCount = DEBUG_CONTEXT;
-            if (message.hasDebugRecord)
-                logDebugRecord(currentDebug, "event");
-            else
-                LOG_INFO("AG3335 debug 0x0C04 missing for this alert");
-            return;
-        }
-        if (!message.hasDebugRecord)
-            return;
-        if (followingCount) {
-            logDebugRecord(currentDebug, "after");
-            --followingCount;
-        }
-        debugHistory[historyNext] = currentDebug;
-        historyNext = (historyNext + 1) % DEBUG_CONTEXT;
-        if (historyCount < DEBUG_CONTEXT)
-            ++historyCount;
-    }
-#endif
 
   private:
     static constexpr uint8_t MAX_PAYLOAD_SIZE = 50;
@@ -216,28 +162,15 @@ class Parser
     }
 
 #ifdef TRACKER_T1000_E
-    static constexpr unsigned DEBUG_CONTEXT = 3;
     static constexpr uint32_t DEBUG_WAIT_MS = 1200;
-    struct DebugRecord {
-        uint8_t payload[L1S_PAYLOAD_SIZE] = {};
-        uint8_t hour = 0;
-        uint8_t minute = 0;
-        uint8_t second = 0;
-        uint8_t status = 0;
-        bool hasStatus = false;
-    };
     std::size_t skipBytes = 0;
-    DebugRecord currentDebug;
-    DebugRecord debugHistory[DEBUG_CONTEXT];
-    unsigned historyNext = 0;
-    unsigned historyCount = 0;
-    unsigned followingCount = 0;
     Message pendingMessage;
     uint32_t pendingSince = 0;
 
     bool matchesPendingMessage() const
     {
-        if (!pendingMessage.complete || frame[7] != pendingMessage.prn || frame[9] != pendingMessage.messageType)
+        if (!pendingMessage.complete || frame[7] != pendingMessage.prn || frame[9] != pendingMessage.messageType ||
+            Throttle::hasElapsed(pendingSince, DEBUG_WAIT_MS))
             return false;
 
         // In 0x0C04 the same 212-bit body starts in the low nibble of byte 14 (including the UART header).
@@ -245,26 +178,6 @@ class Parser
             if (static_cast<uint8_t>((frame[14 + i] << 4) | (frame[15 + i] >> 4)) != pendingMessage.data[i])
                 return false;
         return ((frame[40] ^ (pendingMessage.data[26] >> 4)) & 0x0F) == 0;
-    }
-
-    void releasePendingMessage(Message &message)
-    {
-        if (!pendingMessage.complete)
-            return;
-        message = pendingMessage;
-        pendingMessage.complete = false;
-    }
-
-    static void logDebugRecord(const DebugRecord &record, const char *phase)
-    {
-        char raw[2 * L1S_PAYLOAD_SIZE + 1];
-        char status[3];
-        formatGpsHex(record.payload, L1S_PAYLOAD_SIZE, raw);
-        formatGpsHex(&record.status, 1, status);
-        LOG_INFO("AG3335 debug %s UTC=%02u:%02u:%02u 0x0C03=%s 0x0C04 PRN%u MT%u payload: %s", phase,
-                 static_cast<unsigned>(record.hour), static_cast<unsigned>(record.minute), static_cast<unsigned>(record.second),
-                 record.hasStatus ? status : "missing", static_cast<unsigned>(record.payload[1]),
-                 static_cast<unsigned>(record.payload[3]), raw);
     }
 #endif
 

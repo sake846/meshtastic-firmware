@@ -121,6 +121,8 @@ static QzssL1s::Parser qzssL1sParser;
 #endif
 #ifdef TRACKER_T1000_E
 static constexpr uint32_t T1000E_QZSS_RETRY_MS = 180000;
+// Full AG3335 debug bursts need extra UART receive headroom when the GPS thread is delayed.
+static constexpr int32_t T1000E_QZSS_DEBUG_POLL_MS = 100;
 static bool t1000eQzssSleepLocked;
 static uint32_t t1000eQzssLastFrame2017Ms;
 static uint32_t t1000eQzssConfigStartedMs;
@@ -129,13 +131,6 @@ enum class T1000eQzssConfigStage : uint8_t { Idle, WaitConstellation, WaitSbas, 
 static T1000eQzssConfigStage t1000eQzssConfigStage;
 static bool t1000eDetailedDebugEnabled;
 static uint32_t t1000eLastDebugRequestMs;
-
-static void publishAirohaL1sMessage(const QzssL1s::Message &message)
-{
-    const QzssDcr::AirohaL1sDebug debug{true, message.hasDebugRecord, message.debugByte};
-    const bool unknownMarineCode = QzssDcr::handleAirohaL1sMessage(message.prn, message.messageType, message.data, debug);
-    qzssL1sParser.finishMessage(message, unknownMarineCode);
-}
 #endif
 
 // A board can share one pin between an L76K standby and an Airoha RTC_INT (ThinkNode M5 v1.0/v2.0).
@@ -2505,8 +2500,13 @@ int32_t GPS::runOnce()
     // 9600bps is approx 1 byte per msec, so considering our buffer size we never need to wake more often than 200ms
     // if not awake we can run super infrequently (once every 5 secs?) to see if we need to wake.
 #if defined(HAS_QZSS_DCR)
-    if (isL1sReceptionActive())
+    if (isL1sReceptionActive()) {
+#ifdef TRACKER_T1000_E
+        if (t1000eDetailedDebugEnabled)
+            return T1000E_QZSS_DEBUG_POLL_MS + (int32_t)random(16);
+#endif
         return GPS_THREAD_INTERVAL + (int32_t)random(16);
+    }
 #endif
     // The spread keeps drains from locking to the GPS's 1 s bursts, so NMEA arrival bounds tighten (NmeaTimeEstimator)
     return (powerState == GPS_ACTIVE) ? GPS_THREAD_INTERVAL + (int32_t)random(16) : 5000;
@@ -3372,10 +3372,8 @@ bool GPS::whileActive()
     const bool parseAirohaL1s = gnssModel == GNSS_MODEL_AG3335 &&
                                config.position.gps_mode == meshtastic_Config_PositionConfig_GpsMode_ENABLED &&
                                !config.position.fixed_position;
-    const bool detailedDebug = t1000eDetailedDebugEnabled;
 #else
     const bool parseAirohaL1s = gnssModel == GNSS_MODEL_AG3335 && keepQzssDcrActive;
-    constexpr bool detailedDebug = false;
 #endif
 #endif
 
@@ -3406,7 +3404,7 @@ bool GPS::whileActive()
                 const int c = singleByte;
 #endif
 #if defined(TRACKER_T1000_E) || defined(HAS_QZSS_DCR)
-            if (parseAirohaL1s && qzssL1sParser.feed(static_cast<uint8_t>(c), l1sMessage, detailedDebug)) {
+            if (parseAirohaL1s && qzssL1sParser.feed(static_cast<uint8_t>(c), l1sMessage)) {
 #ifdef TRACKER_T1000_E
                 if (l1sMessage.validFrame2017)
                     t1000eQzssLastFrame2017Ms = Time::getMillis();
@@ -3414,13 +3412,8 @@ bool GPS::whileActive()
 #if defined(HAS_QZSS_DCR)
                 if (l1sMessage.frame2017Received && QzssDcr::isEnabled())
                     QzssDcr::recordAirohaFrame2017(l1sMessage.validFrame2017);
-                if (l1sMessage.complete) {
-#ifdef TRACKER_T1000_E
-                    publishAirohaL1sMessage(l1sMessage);
-#else
+                if (l1sMessage.complete)
                     QzssDcr::handleAirohaL1sMessage(l1sMessage.prn, l1sMessage.messageType, l1sMessage.data);
-#endif
-                }
 #endif
                 charsInBuf = 0;
                 continue;
@@ -3480,10 +3473,6 @@ bool GPS::whileActive()
         }
         drainEndMs = Time::getMillisMonotonic();
     } while (_serial_gps->available() > 0);
-#ifdef TRACKER_T1000_E
-    if (qzssL1sParser.takeExpiredMessage(l1sMessage))
-        publishAirohaL1sMessage(l1sMessage);
-#endif
     const uint32_t byteTimeUs = gpsByteTimeUs(detectedBaud);
     const NmeaDrain drain = {lastDrainEndMs, drainEndMs, nmeaByteCount - drainStartCount, byteTimeUs,
                              gpsUartHoldBackUs(byteTimeUs)};

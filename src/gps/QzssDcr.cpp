@@ -56,7 +56,12 @@ constexpr uint32_t SETTINGS_MAGIC = 0x515A4C31;
 constexpr uint8_t SETTINGS_VERSION = 2;
 constexpr char RECENT_CACHE_FILE_NAME[] = "/prefs/qzss_dcr_recent.dat";
 constexpr uint32_t RECENT_CACHE_MAGIC = 0x51445243;
+#ifdef TRACKER_T1000_E
+// Older T1000-E caches may contain reports accepted without a matching zero status byte.
+constexpr uint8_t RECENT_CACHE_VERSION = 2;
+#else
 constexpr uint8_t RECENT_CACHE_VERSION = 1;
+#endif
 constexpr uint32_t RECENT_CACHE_FLUSH_INTERVAL_MS = 10 * 60 * 1000UL;
 constexpr uint32_t CAPTURE_TIMEOUT_MS = 60000;
 constexpr uint32_t DIAGNOSTIC_LOG_INTERVAL_MS = 30000;
@@ -1590,15 +1595,8 @@ class DcrChat
         return true;
     }
 
-    bool finish(const AirohaL1sDebug &debug)
+    bool finish()
     {
-        if (debug.showInChat) {
-            char value[sizeof("0x0C04[2]=0xFF")];
-            if (debug.hasRecord)
-                std::snprintf(value, sizeof(value), "0x0C04[2]=0x%02X", static_cast<unsigned>(debug.byte));
-            if (!appendText(debug.hasRecord ? value : "0x0C04[2]=未取得", /*keepTogether=*/true))
-                return false;
-        }
         if (messages.count < 2)
             return true;
 
@@ -2144,11 +2142,6 @@ struct DcrRegionalWarnings {
     unsigned recordBit(unsigned i) const { return firstBit + i * (warningBits + regionBits); }
     uint32_t warning(const uint8_t *frame, unsigned i) const { return getBits(frame, recordBit(i), warningBits); }
     uint64_t region(const uint8_t *frame, unsigned i) const { return getBits64(frame, recordBit(i) + warningBits, regionBits); }
-
-    bool hasUnknownCode(uint32_t warning, uint64_t region) const
-    {
-        return region && (!dcrName(regionTable, region, nullptr) || !dcrName(warningTable, warning, nullptr));
-    }
 };
 
 constexpr DcrRegionalWarnings DCR_WEATHER{
@@ -2156,21 +2149,6 @@ constexpr DcrRegionalWarnings DCR_WEATHER{
 constexpr DcrRegionalWarnings DCR_FLOOD{53, 4, 40, 3, DcrCode::FloodWarningLevel, DcrCode::FloodForecastRegion};
 constexpr unsigned DCR_MARINE_HAZARD = 14;
 constexpr DcrRegionalWarnings DCR_MARINE{53, 5, 14, 8, DcrCode::MarineWarningCode, DcrCode::MarineForecastRegion};
-
-bool logUnknownDcrMarineCodes(const uint8_t *frame, uint8_t prn)
-{
-    bool unknown = false;
-    for (unsigned i = 0; i < DCR_MARINE.count; ++i) {
-        const unsigned region = DCR_MARINE.region(frame, i);
-        const unsigned warning = DCR_MARINE.warning(frame, i);
-        if (DCR_MARINE.hasUnknownCode(warning, region)) {
-            LOG_WARN("AG3335 MT43 marine unknown code PRN%u record=%u warning=%u region=%u", static_cast<unsigned>(prn), i + 1,
-                     warning, region);
-            unknown = true;
-        }
-    }
-    return unknown;
-}
 
 bool appendDcrRegionalWarnings(DcrChat &chat, const uint8_t *frame, const DcrRegionalWarnings &layout, const char *state)
 {
@@ -2215,9 +2193,7 @@ bool appendDcrTyphoon(DcrChat &chat, const uint8_t *frame, time_t issued)
     return !formatDcrCoordinates(frame, 102, coordinates, sizeof(coordinates)) || chat.append("中心 %s", coordinates);
 }
 
-constexpr char POSSIBLE_RECEPTION_ERROR_TEXT[] = "【受信異常の可能性あり】";
-
-bool formatDcrMessage(const uint8_t *frame, DecodedQzssMessages &messages, const AirohaL1sDebug &debug)
+bool formatDcrMessage(const uint8_t *frame, DecodedQzssMessages &messages)
 {
     const uint32_t hazard = getBits(frame, 17, 4);
     const uint32_t info = getBits(frame, 41, 2);
@@ -2305,13 +2281,6 @@ bool formatDcrMessage(const uint8_t *frame, DecodedQzssMessages &messages, const
     if (headerLength < 0 || static_cast<size_t>(headerLength) >= sizeof(header))
         return false;
     DcrChat chat(messages, header);
-    bool possibleReceptionError = debug.possibleReceptionError();
-    if (debug.showInChat && regional) {
-        for (unsigned i = 0; i < regional->count && !possibleReceptionError; ++i)
-            possibleReceptionError = regional->hasUnknownCode(regional->warning(frame, i), regional->region(frame, i));
-    }
-    if (possibleReceptionError && !chat.appendText(POSSIBLE_RECEPTION_ERROR_TEXT, /*keepTogether=*/true))
-        return false;
     if (std::strcmp(name, category) != 0 && !chat.appendText(name))
         return false;
     bool ok = true;
@@ -2343,7 +2312,7 @@ bool formatDcrMessage(const uint8_t *frame, DecodedQzssMessages &messages, const
         ok = cancelled || appendDcrTyphoon(chat, frame, issued);
         break;
     }
-    return ok && chat.finish(debug);
+    return ok && chat.finish();
 }
 
 bool formatDcxInstruction(uint32_t code, char *text, size_t capacity)
@@ -2673,7 +2642,7 @@ bool appendDcxChatTarget(DcrChat &chat, const uint8_t *frame, bool japan, bool j
     return !hasEllipse || chat.appendText("対象 詳細範囲あり");
 }
 
-bool formatDcxChatMessage(const uint8_t *frame, DecodedQzssMessages &messages, const AirohaL1sDebug &debug)
+bool formatDcxChatMessage(const uint8_t *frame, DecodedQzssMessages &messages)
 {
     const uint32_t type = getBits(frame, 24, 2);
     const uint32_t country = getBits(frame, 26, 9);
@@ -2708,8 +2677,6 @@ bool formatDcxChatMessage(const uint8_t *frame, DecodedQzssMessages &messages, c
     if (headerLength < 0 || static_cast<size_t>(headerLength) >= sizeof(header))
         return false;
     DcrChat chat(messages, header);
-    if (debug.possibleReceptionError() && !chat.appendText(POSSIBLE_RECEPTION_ERROR_TEXT, /*keepTogether=*/true))
-        return false;
     if (!chat.appendText(source) || !chat.appendText(headline) || (showSeverity && !chat.appendText(dcxSeverityText(severity))))
         return false;
     if (!instructionTest && type != 3 && code) {
@@ -2758,7 +2725,7 @@ bool formatDcxChatMessage(const uint8_t *frame, DecodedQzssMessages &messages, c
         return false;
     if (hasAdditionalArea && !appendDcxChatEllipse(chat, frame, "追加範囲の詳細", true))
         return false;
-    return chat.finish(debug);
+    return chat.finish();
 }
 
 [[maybe_unused]] bool formatDcxAllFields(const uint8_t *frame, uint8_t satelliteId,
@@ -3251,7 +3218,7 @@ int32_t ForwardingThread::runOnce()
     return 25;
 }
 
-void processL1sFrame(const uint8_t *frame, uint8_t svId, const AirohaL1sDebug &debug = {})
+void processL1sFrame(const uint8_t *frame, uint8_t svId)
 {
     const uint32_t now = Time::getMillis();
     lastValidL1SMs = now;
@@ -3313,7 +3280,7 @@ void processL1sFrame(const uint8_t *frame, uint8_t svId, const AirohaL1sDebug &d
     }
 
     auto &messages = chatBuffers->decoded;
-    if (!(messageType == 43 ? formatDcrMessage(frame, messages, debug) : formatDcxChatMessage(frame, messages, debug)))
+    if (!(messageType == 43 ? formatDcrMessage(frame, messages) : formatDcxChatMessage(frame, messages)))
         return;
 
     ChatHash hash;
@@ -3415,16 +3382,16 @@ void setFrameBit(uint8_t *frame, uint16_t bit, uint8_t value)
         frame[bit / 8] |= static_cast<uint8_t>(1U << (7 - bit % 8));
 }
 
-bool processAirohaL1sMessage(uint8_t prn, uint8_t messageType, const uint8_t *data, const AirohaL1sDebug &debug)
+void processAirohaL1sMessage(uint8_t prn, uint8_t messageType, const uint8_t *data)
 {
     if (!data || (messageType != 43 && messageType != 44))
-        return false;
+        return;
     if (messageType == 44) {
         bool allZero = (data[26] & 0xF0) == 0;
         for (unsigned i = 0; i < 26 && allZero; ++i)
             allZero = data[i] == 0;
         if (allZero)
-            return false;
+            return;
     }
 
     uint8_t svId = prn;
@@ -3433,7 +3400,7 @@ bool processAirohaL1sMessage(uint8_t prn, uint8_t messageType, const uint8_t *da
     else if (prn >= 193 && prn <= 202)
         svId = static_cast<uint8_t>(prn - 192);
     if (svId == 0 || svId > MAX_MICHIBIKI_SV_ID)
-        return false;
+        return;
 
     uint8_t frame[32] = {};
     frame[0] = L1S_PREAMBLES[0];
@@ -3442,15 +3409,11 @@ bool processAirohaL1sMessage(uint8_t prn, uint8_t messageType, const uint8_t *da
     for (uint16_t bit = 0; bit < 212; ++bit)
         setFrameBit(frame, 14 + bit, static_cast<uint8_t>((data[bit / 8] >> (7 - bit % 8)) & 1));
 
-    const bool unknownMarineCode =
-        messageType == 43 && getBits(frame, 17, 4) == DCR_MARINE_HAZARD && logUnknownDcrMarineCodes(frame, prn);
-
     // AG3335 separates the L1S metadata from the 212-bit payload; rebuild the frame used by the shared DCR decoder.
     const uint32_t crc = crc24q(frame);
     for (uint8_t bit = 0; bit < 24; ++bit)
         setFrameBit(frame, 226 + bit, static_cast<uint8_t>((crc >> (23 - bit)) & 1));
-    processL1sFrame(frame, svId, debug);
-    return unknownMarineCode;
+    processL1sFrame(frame, svId);
 }
 
 void processUbxMessage()
@@ -3502,9 +3465,10 @@ void processUbxMessage()
 }
 } // namespace
 
-bool handleAirohaL1sMessage(uint8_t prn, uint8_t messageType, const uint8_t *data, const AirohaL1sDebug &debug)
+void handleAirohaL1sMessage(uint8_t prn, uint8_t messageType, const uint8_t *data)
 {
-    return isEnabled() && processAirohaL1sMessage(prn, messageType, data, debug);
+    if (isEnabled())
+        processAirohaL1sMessage(prn, messageType, data);
 }
 
 void handleQzqsmMessage(uint8_t satelliteId, const uint8_t *frame, std::size_t length)
