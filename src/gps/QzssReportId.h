@@ -66,12 +66,19 @@ inline bool parseChatPart(std::string_view text, uint8_t maxParts, ChatPart &par
         return false;
     const auto header = text.substr(0, lineEnd);
     const auto type = header.substr(0, 3);
-    if ((type != "DCR" && type != "DCX") || (header.size() > 3 && header[3] != ' '))
+    const bool summaryDcr = header.starts_with("災危通報（DCR）");
+    const bool summaryDcx = header.starts_with("災危通報（DCX）");
+    const bool azarashiDcr = header.starts_with("防災気象情報(");
+    const bool azarashiDcx = header.starts_with("### DCX Message - ");
+    const bool legacyDcr = type == "DCR" && (header.size() == 3 || header[3] == ' ');
+    const bool legacyDcx = type == "DCX" && (header.size() == 3 || header[3] == ' ');
+    if (!summaryDcr && !summaryDcx && !azarashiDcr && !azarashiDcx && !legacyDcr && !legacyDcx)
         return false;
 
-    part = {text, 1, 1, type == "DCX"};
-    if (header.substr(3, 2) == " (") {
-        size_t field = 5;
+    part = {text, 1, 1, summaryDcx || azarashiDcx || legacyDcx};
+    const size_t marker = (summaryDcr || summaryDcx || azarashiDcr || azarashiDcx) ? header.rfind(" (") : 3;
+    if (marker != header.npos && header.substr(marker, 2) == " (") {
+        size_t field = marker + 2;
         const auto readNumber = [&](uint8_t &value) {
             unsigned number = 0;
             while (field < header.size() && header[field] >= '0' && header[field] <= '9') {
