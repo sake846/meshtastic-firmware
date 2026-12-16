@@ -7,23 +7,9 @@ namespace QzssDcr
 {
 inline constexpr uint64_t FNV_OFFSET = 14695981039346656037ULL;
 inline constexpr uint64_t FNV_PRIME = 1099511628211ULL;
-
-class ChatHash
-{
-  public:
-    void addPart(std::string_view text)
-    {
-        for (unsigned char byte : text)
-            hash = (hash ^ byte) * FNV_PRIME;
-        // A zero byte separates chat parts and cannot occur inside a part.
-        hash *= FNV_PRIME;
-    }
-
-    uint64_t value() const { return hash; }
-
-  private:
-    uint64_t hash = FNV_OFFSET;
-};
+inline constexpr std::string_view REPORT_ID_PREFIX = " [QZSS ID=";
+inline constexpr size_t REPORT_ID_HEX_DIGITS = 12;
+inline constexpr size_t REPORT_ID_SUFFIX_SIZE = REPORT_ID_PREFIX.size() + REPORT_ID_HEX_DIGITS + 1;
 
 inline uint64_t reportId(const uint8_t *frame)
 {
@@ -43,20 +29,49 @@ struct ChatPart {
     uint8_t number = 1;
     uint8_t total = 1;
     bool dcx = false;
+    uint64_t id = 0;
+    bool hasId = false;
 };
 
-inline void stripLegacyReportId(std::string_view &text)
+inline bool appendReportId(char *text, size_t capacity, uint16_t &length, uint64_t id)
 {
-    constexpr std::string_view prefix = " [QZSS ID=";
-    constexpr size_t hexDigits = 12;
-    constexpr size_t suffixSize = prefix.size() + hexDigits + 1;
-    if (text.size() < suffixSize || text.back() != ']')
-        return;
-    const auto suffix = text.substr(text.size() - suffixSize);
-    if (suffix.substr(0, prefix.size()) != prefix)
-        return;
-    if (suffix.substr(prefix.size(), hexDigits).find_first_not_of("0123456789ABCDEF") == text.npos)
-        text.remove_suffix(suffixSize);
+    if (length + REPORT_ID_SUFFIX_SIZE >= capacity)
+        return false;
+
+    constexpr char hex[] = "0123456789ABCDEF";
+    auto *suffix = text + length;
+    REPORT_ID_PREFIX.copy(suffix, REPORT_ID_PREFIX.size());
+    auto *digits = suffix + REPORT_ID_PREFIX.size();
+    for (size_t i = REPORT_ID_HEX_DIGITS; i > 0; --i) {
+        digits[i - 1] = hex[id & 0xf];
+        id >>= 4;
+    }
+    digits[REPORT_ID_HEX_DIGITS] = ']';
+    length += REPORT_ID_SUFFIX_SIZE;
+    text[length] = '\0';
+    return true;
+}
+
+inline bool parseReportId(std::string_view &text, uint64_t &id)
+{
+    if (text.size() < REPORT_ID_SUFFIX_SIZE || text.back() != ']')
+        return false;
+    const auto suffix = text.substr(text.size() - REPORT_ID_SUFFIX_SIZE);
+    if (suffix.substr(0, REPORT_ID_PREFIX.size()) != REPORT_ID_PREFIX)
+        return false;
+
+    uint64_t parsed = 0;
+    for (char digit : suffix.substr(REPORT_ID_PREFIX.size(), REPORT_ID_HEX_DIGITS)) {
+        if (digit >= '0' && digit <= '9')
+            parsed = (parsed << 4) | (digit - '0');
+        else if (digit >= 'A' && digit <= 'F')
+            parsed = (parsed << 4) | (digit - 'A' + 10);
+        else
+            return false;
+    }
+    id = parsed;
+    text.remove_suffix(REPORT_ID_SUFFIX_SIZE);
+    return true;
 }
 
 inline bool parseChatPart(std::string_view text, uint8_t maxParts, ChatPart &part)
@@ -75,7 +90,7 @@ inline bool parseChatPart(std::string_view text, uint8_t maxParts, ChatPart &par
     if (!summaryDcr && !summaryDcx && !azarashiDcr && !azarashiDcx && !legacyDcr && !legacyDcx)
         return false;
 
-    part = {text, 1, 1, summaryDcx || azarashiDcx || legacyDcx};
+    part = {text, 1, 1, summaryDcx || azarashiDcx || legacyDcx, 0, false};
     const size_t marker = (summaryDcr || summaryDcx || azarashiDcr || azarashiDcx) ? header.rfind(" (") : 3;
     if (marker != header.npos && header.substr(marker, 2) == " (") {
         size_t field = marker + 2;
@@ -96,7 +111,7 @@ inline bool parseChatPart(std::string_view text, uint8_t maxParts, ChatPart &par
     }
 
     if (part.number == part.total)
-        stripLegacyReportId(part.text);
+        part.hasId = parseReportId(part.text, part.id);
     return true;
 }
 } // namespace QzssDcr

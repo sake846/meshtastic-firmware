@@ -77,6 +77,7 @@ struct DecodedQzssMessages {
     char text[MAX_DECODED_QZSS_MESSAGES][meshtastic_Constants_DATA_PAYLOAD_LEN];
     uint16_t length[MAX_DECODED_QZSS_MESSAGES];
     uint8_t count;
+    uint8_t tailReserve;
 };
 
 struct ChatBuffers {
@@ -1320,7 +1321,10 @@ class DcrChat
         startPart();
     }
 
-    size_t bodyCapacity() const { return DCR_CHAT_CAPACITY - activeHeader().size() - DCR_CHAT_PART_NUMBER_RESERVE - 2; }
+    size_t bodyCapacity() const
+    {
+        return DCR_CHAT_CAPACITY - activeHeader().size() - DCR_CHAT_PART_NUMBER_RESERVE - messages.tailReserve - 2;
+    }
 
     template <typename... Args> bool append(const char *format, Args... args)
     {
@@ -2705,6 +2709,8 @@ struct IncomingReport {
     bool loRa;
     bool dcx;
     uint32_t lastPartAt;
+    uint64_t id;
+    bool hasId;
     std::array<IncomingPart, MAX_DECODED_QZSS_MESSAGES> parts;
 };
 
@@ -2823,29 +2829,30 @@ void wakeScreenForAlert(uint8_t channel)
 
 void publishIncoming(const IncomingReport &incoming)
 {
-    ChatHash hash;
-    for (uint8_t i = 0; i < incoming.total; ++i)
-        hash.addPart(incoming.parts[i].text);
-    const auto id = hash.value();
-    auto &report = chatBuffers->recent.remember(id, Time::getMillisMonotonic());
-    if (incoming.loRa) {
-        report.onLoRa = true;
-        cancelMatchingReport(id);
+    RecentReport *report = nullptr;
+    if (incoming.hasId) {
+        report = &chatBuffers->recent.remember(incoming.id);
+        if (incoming.loRa) {
+            report->onLoRa = true;
+            cancelMatchingReport(incoming.id);
+        }
+        if (report->displayComplete)
+            return;
     }
-    if (report.displayComplete)
-        return;
-    const bool firstDisplay = report.displayedParts == 0;
+    const bool firstDisplay = !report || report->displayedParts == 0;
     bool displayed = false;
     for (uint8_t i = 0; i < incoming.total; ++i) {
         const auto mask = partBit(i + 1);
         const auto &part = incoming.parts[i];
-        if (!(report.displayedParts & mask) &&
+        if ((!report || !(report->displayedParts & mask)) &&
             publishChat(part.text, incoming.sender, incoming.channel, incoming.loRa, part.packetId)) {
-            report.displayedParts |= mask;
+            if (report)
+                report->displayedParts |= mask;
             displayed = true;
         }
     }
-    report.displayComplete = allPartsDisplayed(report, incoming.total);
+    if (report)
+        report->displayComplete = allPartsDisplayed(*report, incoming.total);
     if (firstDisplay && displayed) {
         wakeScreenForAlert(incoming.channel);
         if (externalNotificationModule)
@@ -2867,7 +2874,7 @@ int32_t ForwardingThread::runOnce()
         if (const auto id = queuedPacket.exchange(0)) {
             if (txResult.load() == TxResult::Sent && !pendingReports.empty() &&
                 pendingReports.front().nextPart + 1 == pendingReports.front().parts.size()) {
-                if (auto *report = chatBuffers->recent.find(pendingReports.front().id, Time::getMillisMonotonic()))
+                if (auto *report = chatBuffers->recent.find(pendingReports.front().id))
                     report->onLoRa = true;
             }
             service->cancelSending(id);
@@ -2891,7 +2898,7 @@ int32_t ForwardingThread::runOnce()
         auto &report = pendingReports.front();
         if (result == TxResult::Sent) {
             if (++report.nextPart == report.parts.size()) {
-                if (auto *recent = chatBuffers->recent.find(report.id, Time::getMillisMonotonic()))
+                if (auto *recent = chatBuffers->recent.find(report.id))
                     recent->onLoRa = true;
                 pendingReports.pop_front();
             }
@@ -2984,30 +2991,28 @@ void processL1sFrame(const uint8_t *frame, uint8_t svId)
     if (!canPublish)
         return;
 
-    const uint64_t receivedAt = Time::getMillisMonotonic();
-    const uint64_t satelliteId = reportId(frame);
-    const auto shouldForward = [](const RecentReport &report) {
-        return canForward() && !report.onLoRa &&
-               std::none_of(pendingReports.begin(), pendingReports.end(),
-                            [&](const auto &pending) { return pending.id == report.fingerprint; });
+    const uint64_t id = reportId(frame);
+    const auto shouldForward = [&](const RecentReport *report) {
+        const auto alreadyPending = std::any_of(pendingReports.begin(), pendingReports.end(),
+                                                [&](const auto &pending) { return pending.id == id; });
+        return canForward() && (!report || !report->onLoRa) && !alreadyPending;
     };
-    auto *cached = chatBuffers->recent.findBySatelliteId(satelliteId, receivedAt);
-    if (cached && cached->displayComplete && !shouldForward(*cached))
+    auto *cached = chatBuffers->recent.find(id);
+    const bool needsForwarding = shouldForward(cached);
+    if (cached && cached->displayComplete && !needsForwarding)
         return;
 
     auto &messages = chatBuffers->decoded;
+    messages.tailReserve = 0;
     if (!(messageType == 43 ? formatDcrMessage(frame, messages) : formatDcxChatMessage(frame, messages)))
         return;
+    if (needsForwarding && messages.length[messages.count - 1] + REPORT_ID_SUFFIX_SIZE >= DCR_CHAT_CAPACITY) {
+        messages.tailReserve = REPORT_ID_SUFFIX_SIZE;
+        if (!(messageType == 43 ? formatDcrMessage(frame, messages) : formatDcxChatMessage(frame, messages)))
+            return;
+    }
 
-    ChatHash hash;
-    for (uint8_t i = 0; i < messages.count; ++i)
-        hash.addPart({messages.text[i], messages.length[i]});
-    const auto id = hash.value();
-    auto &report = chatBuffers->recent.remember(id, receivedAt);
-    if (cached && cached != &report)
-        cached->hasSatelliteId = false;
-    report.satelliteId = satelliteId;
-    report.hasSatelliteId = true;
+    auto &report = chatBuffers->recent.remember(id);
 
     const bool firstDisplay = report.displayedParts == 0;
     bool displayed = false;
@@ -3028,12 +3033,21 @@ void processL1sFrame(const uint8_t *frame, uint8_t svId)
             externalNotificationModule->startNotification();
     }
 
-    const bool needsForwarding = shouldForward(report);
     if (needsForwarding && pendingReports.size() < MAX_PENDING_REPORTS) {
         auto &pending = pendingReports.emplace_back(PendingReport{id, now + static_cast<uint32_t>(random(FORWARD_WAIT_MS + 1))});
         for (uint8_t i = 0; i < messages.count; ++i)
             pending.parts.emplace_back(messages.text[i], messages.length[i]);
-        wakeForwarding();
+        auto &lastPart = pending.parts.back();
+        std::array<char, meshtastic_Constants_DATA_PAYLOAD_LEN> taggedPart{};
+        uint16_t taggedLength = static_cast<uint16_t>(lastPart.size());
+        std::memcpy(taggedPart.data(), lastPart.data(), lastPart.size());
+        if (appendReportId(taggedPart.data(), DCR_CHAT_CAPACITY, taggedLength, id)) {
+            lastPart.assign(taggedPart.data(), taggedLength);
+            wakeForwarding();
+        } else {
+            pendingReports.pop_back();
+            LOG_WARN("Could not add QZSS report ID to LoRa transfer");
+        }
     } else if (needsForwarding) {
         LOG_WARN("QZSS forwarding buffer full");
     }
@@ -3270,22 +3284,30 @@ void handleMeshText(const meshtastic_MeshPacket &packet)
     const bool loRa = packet.transport_mechanism == meshtastic_MeshPacket_TransportMechanism_TRANSPORT_LORA;
     const uint32_t now = Time::getMillis();
     if (part.total == 1) {
-        ChatHash hash;
-        hash.addPart(part.text);
-        const auto id = hash.value();
-        auto &report = chatBuffers->recent.remember(id, Time::getMillisMonotonic());
-        if (loRa) {
-            report.onLoRa = true;
-            cancelMatchingReport(id);
+        RecentReport *report = part.hasId ? &chatBuffers->recent.remember(part.id) : nullptr;
+        if (report && loRa) {
+            report->onLoRa = true;
+            cancelMatchingReport(part.id);
         }
-        if (!report.displayComplete && publishChat(part.text, packet.from, packet.channel, loRa, packet.id)) {
-            if (report.displayedParts == 0) {
+        const bool firstDisplay = !report || report->displayedParts == 0;
+        if ((!report || !report->displayComplete) && publishChat(part.text, packet.from, packet.channel, loRa, packet.id)) {
+            if (report) {
+                report->displayedParts |= 1;
+                report->displayComplete = true;
+            }
+            if (firstDisplay) {
                 wakeScreenForAlert(packet.channel);
                 if (externalNotificationModule)
                     externalNotificationModule->startNotification();
             }
-            report.displayedParts |= 1;
-            report.displayComplete = true;
+        }
+        if (!part.hasId && loRa && !pendingReports.empty()) {
+            if (const auto queued = queuedPacket.load(); queued && service->cancelSending(queued)) {
+                queuedPacket.store(0);
+                auto &front = pendingReports.front();
+                front.nextPart = 0;
+                front.due = now + static_cast<uint32_t>(random(FORWARD_WAIT_MS + 1));
+            }
         }
         return;
     }
@@ -3303,8 +3325,12 @@ void handleMeshText(const meshtastic_MeshPacket &packet)
         if (incomingReports.size() == MAX_RECEIVED_REPORTS) {
             incomingReports.pop_front();
         }
-        incomingReports.push_back({packet.from, packet.channel, part.total, loRa, part.dcx, now, {}});
+        incomingReports.push_back({packet.from, packet.channel, part.total, loRa, part.dcx, now, 0, false, {}});
         incoming = std::prev(incomingReports.end());
+    }
+    if (part.hasId) {
+        incoming->id = part.id;
+        incoming->hasId = true;
     }
     auto &received = incoming->parts[part.number - 1];
     if (received.text.empty()) {
