@@ -17,6 +17,9 @@ struct RecentReport {
 class RecentReports
 {
   public:
+    static constexpr std::size_t CAPACITY = 64;
+    using EntryArray = std::array<RecentReport, CAPACITY>;
+
     RecentReport *find(uint64_t id)
     {
         for (auto &report : reports) {
@@ -37,8 +40,17 @@ class RecentReports
         return report;
     }
 
+    const EntryArray &entries() const { return reports; }
+    std::size_t nextIndex() const { return next; }
+
+    void restore(const EntryArray &entries, std::size_t nextIndex)
+    {
+        reports = entries;
+        next = nextIndex;
+    }
+
   private:
-    std::array<RecentReport, 64> reports{};
+    EntryArray reports{};
     std::size_t next = 0;
 };
 } // namespace QzssDcr

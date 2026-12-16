@@ -55,6 +55,10 @@ constexpr uint32_t CRC24_MASK = 0xFFFFFF;
 constexpr uint8_t L1S_PREAMBLES[] = {0x53, 0x9A, 0xC6};
 constexpr uint32_t SETTINGS_MAGIC = 0x515A4C31;
 constexpr uint8_t SETTINGS_VERSION = 2;
+constexpr char RECENT_CACHE_FILE_NAME[] = "/prefs/qzss_dcr_recent.dat";
+constexpr uint32_t RECENT_CACHE_MAGIC = 0x51445243;
+constexpr uint8_t RECENT_CACHE_VERSION = 3;
+constexpr uint32_t RECENT_CACHE_FLUSH_INTERVAL_MS = 5 * 60 * 1000UL;
 constexpr uint32_t CAPTURE_TIMEOUT_MS = 60000;
 constexpr uint32_t DIAGNOSTIC_LOG_INTERVAL_MS = 30000;
 constexpr uint32_t NODE_HEARD_UPDATE_INTERVAL_MS = 10000;
@@ -72,6 +76,28 @@ constexpr uint32_t MULTIPART_TIMEOUT_MS = 20000;
 constexpr uint32_t TX_QUEUE_TIMEOUT_MS = 15000;
 constexpr size_t MAX_PENDING_REPORTS = 8;
 constexpr size_t MAX_RECEIVED_REPORTS = 8;
+constexpr uint8_t RECENT_USED_FLAG = 1 << 0;
+constexpr uint8_t RECENT_ON_LORA_FLAG = 1 << 1;
+constexpr uint8_t RECENT_DISPLAY_COMPLETE_FLAG = 1 << 2;
+constexpr uint8_t RECENT_KNOWN_FLAGS = RECENT_USED_FLAG | RECENT_ON_LORA_FLAG | RECENT_DISPLAY_COMPLETE_FLAG;
+
+struct __attribute__((packed)) PersistedRecentReport {
+    uint64_t id;
+    uint16_t displayedParts;
+    uint8_t flags;
+};
+
+struct __attribute__((packed)) PersistedRecentCache {
+    uint32_t magic;
+    uint8_t version;
+    uint8_t count;
+    uint8_t nextIndex;
+    uint8_t reserved;
+    PersistedRecentReport entries[RecentReports::CAPACITY];
+    uint32_t checksum;
+};
+
+static_assert(sizeof(PersistedRecentReport) == 11);
 
 struct DecodedQzssMessages {
     char text[MAX_DECODED_QZSS_MESSAGES][meshtastic_Constants_DATA_PAYLOAD_LEN];
@@ -86,6 +112,12 @@ struct ChatBuffers {
 };
 
 ChatBuffers *chatBuffers = nullptr;
+PersistedRecentCache recentCacheFileBuffer{};
+concurrency::Lock recentCachePersistenceLock;
+std::atomic<bool> recentCacheDirty{false};
+std::atomic<uint32_t> lastRecentCacheFlushCheckMs{0};
+std::atomic<bool> recentCacheFlushTimerStarted{false};
+std::atomic<bool> recentCacheLoaded{false};
 std::atomic<uint8_t> diagnosticQzssCno[MAX_MICHIBIKI_SV_ID] = {};
 std::atomic<uint8_t> lastQzssCno[MAX_MICHIBIKI_SV_ID] = {};
 std::atomic<uint32_t> lastL1SBySatelliteMs[MAX_MICHIBIKI_SV_ID] = {};
@@ -2746,6 +2778,159 @@ bool allPartsDisplayed(const RecentReport &report, uint8_t total)
     return (report.displayedParts & mask) == mask;
 }
 
+uint32_t recentCacheChecksum(const PersistedRecentCache &cache)
+{
+    const auto *bytes = reinterpret_cast<const uint8_t *>(&cache);
+    uint32_t checksum = 2166136261U;
+    for (size_t i = 0; i < sizeof(cache) - sizeof(cache.checksum); ++i)
+        checksum = (checksum ^ bytes[i]) * 16777619U;
+    return checksum;
+}
+
+void clearRecentCache()
+{
+    RecentReports::EntryArray empty{};
+    chatBuffers->recent.restore(empty, 0);
+    recentCacheDirty.store(true);
+}
+
+bool loadRecentCache()
+{
+#ifdef FSCom
+    concurrency::LockGuard cacheGuard(&recentCachePersistenceLock);
+    {
+        concurrency::LockGuard spiGuard(spiLock);
+        if (!FSCom.exists(RECENT_CACHE_FILE_NAME))
+            return false;
+    }
+
+    auto &record = recentCacheFileBuffer;
+    record = {};
+    size_t bytesRead = 0;
+#ifdef MESHTASTIC_ENCRYPTED_STORAGE
+    if (EncryptedStorage::isLockdownActive()) {
+        if (!EncryptedStorage::readAndDecrypt(RECENT_CACHE_FILE_NAME, reinterpret_cast<uint8_t *>(&record), sizeof(record),
+                                              bytesRead))
+            return false;
+    } else
+#endif
+    {
+        concurrency::LockGuard spiGuard(spiLock);
+        auto file = FSCom.open(RECENT_CACHE_FILE_NAME, FILE_O_READ);
+        if (!file)
+            return false;
+        bytesRead = file.read(reinterpret_cast<uint8_t *>(&record), sizeof(record));
+        file.close();
+    }
+
+    const auto invalidCache = [&] {
+        clearRecentCache();
+        LOG_WARN("Discarding invalid QZSS recent-message cache");
+        return false;
+    };
+    if (bytesRead != sizeof(record) || record.magic != RECENT_CACHE_MAGIC || record.version != RECENT_CACHE_VERSION ||
+        record.reserved != 0 || record.nextIndex >= RecentReports::CAPACITY || record.count > RecentReports::CAPACITY ||
+        record.checksum != recentCacheChecksum(record))
+        return invalidCache();
+
+    RecentReports::EntryArray entries{};
+    size_t count = 0;
+    for (size_t i = 0; i < RecentReports::CAPACITY; ++i) {
+        const auto &stored = record.entries[i];
+        if (stored.flags & ~RECENT_KNOWN_FLAGS)
+            return invalidCache();
+        if (!(stored.flags & RECENT_USED_FLAG))
+            continue;
+
+        entries[i] = {stored.id, stored.displayedParts, true, static_cast<bool>(stored.flags & RECENT_ON_LORA_FLAG),
+                      static_cast<bool>(stored.flags & RECENT_DISPLAY_COMPLETE_FLAG)};
+        ++count;
+    }
+    if (count != record.count)
+        return invalidCache();
+
+    chatBuffers->recent.restore(entries, record.nextIndex);
+    recentCacheDirty.store(false);
+    return true;
+#else
+    return false;
+#endif
+}
+
+void tryLoadRecentCache()
+{
+    if (recentCacheLoaded.load())
+        return;
+#ifdef MESHTASTIC_ENCRYPTED_STORAGE
+    if (EncryptedStorage::isLockdownActive() && !EncryptedStorage::isUnlocked())
+        return;
+#endif
+    recentCacheLoaded.store(true);
+    loadRecentCache();
+}
+
+bool saveRecentCache()
+{
+    const uint32_t now = Time::getMillis();
+    if (!recentCacheFlushTimerStarted.load()) {
+        lastRecentCacheFlushCheckMs.store(now);
+        recentCacheFlushTimerStarted.store(true);
+        return true;
+    }
+    if (!Throttle::hasElapsed(lastRecentCacheFlushCheckMs.load(), RECENT_CACHE_FLUSH_INTERVAL_MS))
+        return true;
+    lastRecentCacheFlushCheckMs.store(now);
+    if (!recentCacheDirty.exchange(false))
+        return true;
+#ifdef FSCom
+    concurrency::LockGuard cacheGuard(&recentCachePersistenceLock);
+    auto &record = recentCacheFileBuffer;
+    record = {};
+    record.magic = RECENT_CACHE_MAGIC;
+    record.version = RECENT_CACHE_VERSION;
+    record.nextIndex = static_cast<uint8_t>(chatBuffers->recent.nextIndex());
+    const auto &entries = chatBuffers->recent.entries();
+    for (size_t i = 0; i < RecentReports::CAPACITY; ++i) {
+        const auto &recent = entries[i];
+        if (!recent.used)
+            continue;
+        auto &stored = record.entries[i];
+        stored.id = recent.id;
+        stored.displayedParts = recent.displayedParts;
+        stored.flags = RECENT_USED_FLAG | (recent.onLoRa ? RECENT_ON_LORA_FLAG : 0) |
+                       (recent.displayComplete ? RECENT_DISPLAY_COMPLETE_FLAG : 0);
+        ++record.count;
+    }
+    record.checksum = recentCacheChecksum(record);
+
+    bool saved = false;
+#ifdef MESHTASTIC_ENCRYPTED_STORAGE
+    if (EncryptedStorage::isLockdownActive()) {
+        saved = EncryptedStorage::isUnlocked() &&
+                EncryptedStorage::encryptAndWrite(RECENT_CACHE_FILE_NAME, reinterpret_cast<const uint8_t *>(&record),
+                                                   sizeof(record), true);
+    } else
+#endif
+    {
+        {
+            concurrency::LockGuard spiGuard(spiLock);
+            FSCom.mkdir("/prefs");
+        }
+        auto file = SafeFile(RECENT_CACHE_FILE_NAME, true);
+        const bool written = file.write(reinterpret_cast<const uint8_t *>(&record), sizeof(record)) == sizeof(record);
+        const bool closed = file.close();
+        saved = written && closed;
+    }
+    if (!saved) {
+        recentCacheDirty.store(true);
+        LOG_WARN("Failed to save QZSS recent-message cache");
+    }
+    return saved;
+#else
+    return true;
+#endif
+}
+
 bool publishChat(std::string_view text, NodeNum sender, uint8_t channel, bool loRa, PacketId id = 0)
 {
     auto *packet = router->allocForSending();
@@ -2836,6 +3021,7 @@ void publishIncoming(const IncomingReport &incoming)
             report->onLoRa = true;
             cancelMatchingReport(incoming.id);
         }
+        recentCacheDirty.store(true);
         if (report->displayComplete)
             return;
     }
@@ -2851,8 +3037,10 @@ void publishIncoming(const IncomingReport &incoming)
             displayed = true;
         }
     }
-    if (report)
+    if (report) {
         report->displayComplete = allPartsDisplayed(*report, incoming.total);
+        recentCacheDirty.store(true);
+    }
     if (firstDisplay && displayed) {
         wakeScreenForAlert(incoming.channel);
         if (externalNotificationModule)
@@ -2862,6 +3050,8 @@ void publishIncoming(const IncomingReport &incoming)
 
 int32_t ForwardingThread::runOnce()
 {
+    tryLoadRecentCache();
+    saveRecentCache();
     for (auto incoming = incomingReports.begin(); incoming != incomingReports.end();) {
         if (Throttle::hasElapsed(incoming->lastPartAt, MULTIPART_TIMEOUT_MS)) {
             incoming = incomingReports.erase(incoming);
@@ -2874,8 +3064,10 @@ int32_t ForwardingThread::runOnce()
         if (const auto id = queuedPacket.exchange(0)) {
             if (txResult.load() == TxResult::Sent && !pendingReports.empty() &&
                 pendingReports.front().nextPart + 1 == pendingReports.front().parts.size()) {
-                if (auto *report = chatBuffers->recent.find(pendingReports.front().id))
+                if (auto *report = chatBuffers->recent.find(pendingReports.front().id)) {
                     report->onLoRa = true;
+                    recentCacheDirty.store(true);
+                }
             }
             service->cancelSending(id);
         }
@@ -2898,8 +3090,10 @@ int32_t ForwardingThread::runOnce()
         auto &report = pendingReports.front();
         if (result == TxResult::Sent) {
             if (++report.nextPart == report.parts.size()) {
-                if (auto *recent = chatBuffers->recent.find(report.id))
+                if (auto *recent = chatBuffers->recent.find(report.id)) {
                     recent->onLoRa = true;
+                    recentCacheDirty.store(true);
+                }
                 pendingReports.pop_front();
             }
         } else {
@@ -3013,6 +3207,7 @@ void processL1sFrame(const uint8_t *frame, uint8_t svId)
     }
 
     auto &report = chatBuffers->recent.remember(id);
+    recentCacheDirty.store(true);
 
     const bool firstDisplay = report.displayedParts == 0;
     bool displayed = false;
@@ -3027,6 +3222,7 @@ void processL1sFrame(const uint8_t *frame, uint8_t svId)
         }
     }
     report.displayComplete |= allPartsDisplayed(report, messages.count);
+    recentCacheDirty.store(true);
     if (firstDisplay && displayed) {
         wakeScreenForAlert(channelIndex);
         if (externalNotificationModule)
@@ -3257,6 +3453,7 @@ void begin()
             return;
         }
     }
+    tryLoadRecentCache();
     if (!forwardingThread)
         forwardingThread = new ForwardingThread();
 }
@@ -3285,15 +3482,20 @@ void handleMeshText(const meshtastic_MeshPacket &packet)
     const uint32_t now = Time::getMillis();
     if (part.total == 1) {
         RecentReport *report = part.hasId ? &chatBuffers->recent.remember(part.id) : nullptr;
+        if (report)
+            recentCacheDirty.store(true);
         if (report && loRa) {
             report->onLoRa = true;
             cancelMatchingReport(part.id);
         }
+        if (report)
+            recentCacheDirty.store(true);
         const bool firstDisplay = !report || report->displayedParts == 0;
         if ((!report || !report->displayComplete) && publishChat(part.text, packet.from, packet.channel, loRa, packet.id)) {
             if (report) {
                 report->displayedParts |= 1;
                 report->displayComplete = true;
+                recentCacheDirty.store(true);
             }
             if (firstDisplay) {
                 wakeScreenForAlert(packet.channel);
