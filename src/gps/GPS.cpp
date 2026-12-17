@@ -1126,6 +1126,13 @@ bool GPS::verifyCachedProbePresence()
         return false;
     }
 
+#if defined(HAS_QZSS_DCR)
+    if (cachedProbeModel == GNSS_MODEL_MTK && detectAt6668L1s()) {
+        cachedProbeModel = GNSS_MODEL_AT6668;
+        cachedProbeModelName = "AT6668";
+    }
+#endif
+
     detectedBaud = cachedProbeBaud;
     gnssModel = cachedProbeModel;
     LOG_INFO("Using cached GPS probe: %s @ %d", cachedProbeModelName, detectedBaud);
