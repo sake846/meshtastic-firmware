@@ -7,6 +7,7 @@
 #include "GPSLog.h"
 #include "QzssDcr.h"
 #include "QzssDcrCodeTables.h"
+#include "QzssDcxHazardNames.h"
 #include "QzssMunicipalityNames.h"
 #include "QzssRecentReports.h"
 #include "QzssReportId.h"
@@ -45,6 +46,8 @@
 #include <string>
 #include <string_view>
 #include <time.h>
+#include <vector>
+#include <SHA256.h>
 
 namespace QzssDcr
 {
@@ -905,22 +908,6 @@ const char *dcxSeverityText(uint32_t severity)
     }
 }
 
-const char *dcxMessageTypeText(uint32_t type)
-{
-    switch (type) {
-    case 0:
-        return "試験";
-    case 1:
-        return "警報";
-    case 2:
-        return "更新";
-    case 3:
-        return "解除";
-    default:
-        return "不明";
-    }
-}
-
 const char *dcrHazardText(uint32_t hazard)
 {
     switch (hazard) {
@@ -989,14 +976,15 @@ time_t findDcrEventEpoch(time_t reportEpoch, unsigned day, unsigned hour, unsign
 
 bool formatDcrJapaneseTime(time_t timestamp, char *output, size_t capacity)
 {
-    const struct tm *localTimeValue = localtime(&timestamp);
-    if (!localTimeValue)
+    const time_t jstTimestamp = timestamp + 9 * SEC_PER_HOUR;
+    const struct tm *jstTimeValue = gmtime(&jstTimestamp);
+    if (!jstTimeValue)
         return false;
-    const int length = std::snprintf(output, capacity, "%u月%u日%u時%u分",
-                                     static_cast<unsigned>(localTimeValue->tm_mon + 1),
-                                     static_cast<unsigned>(localTimeValue->tm_mday),
-                                     static_cast<unsigned>(localTimeValue->tm_hour),
-                                     static_cast<unsigned>(localTimeValue->tm_min));
+    const int length = std::snprintf(output, capacity, "%02u/%02u %02u:%02u",
+                                     static_cast<unsigned>(jstTimeValue->tm_mon + 1),
+                                     static_cast<unsigned>(jstTimeValue->tm_mday),
+                                     static_cast<unsigned>(jstTimeValue->tm_hour),
+                                     static_cast<unsigned>(jstTimeValue->tm_min));
     return length > 0 && static_cast<size_t>(length) < capacity;
 }
 
@@ -1290,7 +1278,7 @@ bool formatDcxOnsetLocalTime(uint32_t onsetWeek, uint32_t onsetTimeOfWeek, char 
     const time_t currentWeekStart = gm_mktime(&weekStart);
     const time_t onsetEpoch = currentWeekStart + static_cast<time_t>(onsetWeek * 7 * SEC_PER_DAY +
                                                                      (onsetTimeOfWeek - 1) * SEC_PER_MIN);
-    return formatDcrLocalTime(onsetEpoch, output, capacity);
+    return formatDcrJapaneseTime(onsetEpoch, output, capacity);
 }
 
 void formatDcxOnsetDescription(uint32_t onsetWeek, uint32_t onsetTimeOfWeek, char *output, size_t capacity)
@@ -1363,152 +1351,370 @@ constexpr size_t DCR_CHAT_CAPACITY =
     meshtastic_Constants_DATA_PAYLOAD_LEN;
 #endif
 static_assert(DCR_CHAT_CAPACITY <= meshtastic_Constants_DATA_PAYLOAD_LEN);
-constexpr size_t DCR_CHAT_PART_NUMBER_RESERVE = sizeof(" (99/99)") - 1;
+constexpr size_t DCR_CHAT_PART_LIMIT = 200;
+constexpr size_t DCR_CHAT_PART_NUMBER_RESERVE = sizeof("(FFFF 99/99)") - 1;
 static_assert(MAX_DECODED_QZSS_MESSAGES <= 99);
+
+struct DcrChatBlock {
+    std::string text;
+    bool target = false;
+    bool instruction = false;
+    bool gapBefore = false;
+};
+
 class DcrChat
 {
   public:
-    DcrChat(DecodedQzssMessages &messages, std::string_view header)
-        : messages(messages), header(header), typeHeader(header.substr(0, header.find('\n')))
+    DcrChat(DecodedQzssMessages &messages, std::string_view header, std::string_view time = {},
+            std::string_view status = {}, std::string_view title = {}, bool archive = false)
+        : messages(messages), header(header), time(time), status(status), title(title), archive(archive)
     {
         messages.count = 0;
-        startPart();
     }
 
-    size_t bodyCapacity() const
-    {
-        return DCR_CHAT_CAPACITY - activeHeader().size() - DCR_CHAT_PART_NUMBER_RESERVE - messages.tailReserve - 2;
-    }
+    size_t bodyCapacity() const { return DCR_CHAT_PART_LIMIT - DCR_CHAT_PART_NUMBER_RESERVE - 2; }
 
     template <typename... Args> bool append(const char *format, Args... args)
     {
-        char line[DCR_CHAT_CAPACITY];
+        char line[2048];
         const int length = std::snprintf(line, sizeof(line), format, args...);
-        if (length < 0 || static_cast<size_t>(length) >= sizeof(line))
-            return false;
-        return appendText(std::string_view(line, length));
+        return length >= 0 && static_cast<size_t>(length) < sizeof(line) &&
+               appendBlock(std::string_view(line, static_cast<size_t>(length)));
     }
 
-    bool appendText(std::string_view text, bool keepTogether = false, char separator = '\n')
+    bool appendBlock(std::string_view text, bool target = false, bool instruction = false, bool gapBefore = false)
     {
-        constexpr std::string_view FULLWIDTH_SPACE = "　";
-        constexpr std::string_view IDEOGRAPHIC_COMMA = "、";
-        constexpr std::string_view IDEOGRAPHIC_FULL_STOP = "。";
-        while (!text.empty()) {
-            const size_t bodyStart = activeHeader().size() + 1;
-            const size_t capacity = bodyCapacity();
-            const size_t index = messages.count - 1;
-            const size_t used = messages.length[index];
-            const bool hasBody = used > bodyStart;
-            const bool needsSeparator = hasBody && messages.text[index][used - 1] != '\n' && separator;
-            const size_t occupied = used - bodyStart + needsSeparator;
-            const size_t available = occupied < capacity ? capacity - occupied : 0;
-            size_t length = text.size();
-            size_t advance = length;
-            if (length > available) {
-                if (keepTogether && hasBody && length <= capacity) {
-                    if (!startPart())
-                        return false;
-                    continue;
-                }
-                size_t split = text.find_last_of(" \t", available);
-                size_t delimiterLength = 1;
-                bool includeDelimiter = false;
-                const size_t fullwidthSpace = text.rfind(FULLWIDTH_SPACE, available);
-                if (fullwidthSpace != text.npos && (split == text.npos || fullwidthSpace > split)) {
-                    split = fullwidthSpace;
-                    delimiterLength = FULLWIDTH_SPACE.size();
-                }
-                const size_t ideographicComma = available >= IDEOGRAPHIC_COMMA.size()
-                                                    ? text.rfind(IDEOGRAPHIC_COMMA,
-                                                                 available - IDEOGRAPHIC_COMMA.size())
-                                                    : text.npos;
-                if (ideographicComma != text.npos && (split == text.npos || ideographicComma > split)) {
-                    split = ideographicComma;
-                    delimiterLength = IDEOGRAPHIC_COMMA.size();
-                    includeDelimiter = true;
-                }
-                const size_t ideographicFullStop = available >= IDEOGRAPHIC_FULL_STOP.size()
-                                                       ? text.rfind(IDEOGRAPHIC_FULL_STOP,
-                                                                    available - IDEOGRAPHIC_FULL_STOP.size())
-                                                       : text.npos;
-                if (ideographicFullStop != text.npos && (split == text.npos || ideographicFullStop > split)) {
-                    split = ideographicFullStop;
-                    delimiterLength = IDEOGRAPHIC_FULL_STOP.size();
-                    includeDelimiter = true;
-                }
-                if (split != text.npos && split > 0) {
-                    length = split + (includeDelimiter ? delimiterLength : 0);
-                    advance = split + delimiterLength;
-                } else if (hasBody) {
-                    if (!startPart())
-                        return false;
-                    continue;
-                } else {
-                    length = available;
-                    while (length && (static_cast<uint8_t>(text[length]) & 0xc0) == 0x80)
-                        --length;
-                    if (!length)
-                        return false;
-                    advance = length;
-                }
+        if (text.empty())
+            return true;
+        for (auto &block : blocks) {
+            if (block.text == text) {
+                block.target |= target;
+                block.instruction |= instruction;
+                block.gapBefore |= gapBefore;
+                return true;
             }
+        }
+        blocks.push_back({std::string(text), target, instruction, gapBefore});
+        return true;
+    }
 
-            char *tail = messages.text[index] + used;
-            if (needsSeparator)
-                *tail++ = separator;
-            std::memcpy(tail, text.data(), length);
-            tail[length] = '\0';
-            messages.length[index] += static_cast<uint16_t>(length + needsSeparator);
-            text.remove_prefix(advance);
-            if (!text.empty() && !startPart())
+    bool appendTarget(std::string_view text) { return appendBlock(text, true); }
+    bool appendInstruction(std::string_view text) { return appendBlock(text, false, true); }
+
+    bool appendText(std::string_view text)
+    {
+        while (!text.empty()) {
+            const size_t end = text.find('\n');
+            auto line = text.substr(0, end);
+            if (!line.empty() && line.back() == '\r')
+                line.remove_suffix(1);
+            while (!line.empty() && (line.front() == ' ' || line.front() == '\t'))
+                line.remove_prefix(1);
+            while (!line.empty() && (line.back() == ' ' || line.back() == '\t'))
+                line.remove_suffix(1);
+            if (!line.empty() && !appendBlock(line))
                 return false;
+            if (end == text.npos)
+                break;
+            text.remove_prefix(end + 1);
         }
         return true;
     }
 
-    bool paragraphBreak() { return appendText("\n\n", false, '\0'); }
+    bool paragraphBreak() { return true; }
+    bool headerBreak() { return true; }
 
     bool finish()
     {
-        if (messages.count < 2)
-            return true;
-
-        for (uint8_t i = 0; i < messages.count; ++i) {
-            char part[DCR_CHAT_PART_NUMBER_RESERVE + 1];
-            const int length = std::snprintf(part, sizeof(part), " (%u/%u)", static_cast<unsigned>(i + 1),
-                                             static_cast<unsigned>(messages.count));
-            if (length < 0 || static_cast<size_t>(length) >= sizeof(part))
-                return false;
-
-            char *tail = messages.text[i] + typeHeader.size();
-            std::memmove(tail + length, tail, messages.length[i] - typeHeader.size() + 1);
-            std::memcpy(tail, part, length);
-            messages.length[i] += length;
+        std::string complete(header);
+        bool previousTarget = false;
+        bool previousInstruction = false;
+        std::string body;
+        for (const auto &block : blocks) {
+            if (!body.empty()) {
+                const bool paragraph = block.target || previousTarget || block.gapBefore ||
+                                       (previousInstruction && !block.instruction);
+                body.append(paragraph ? "\n\n" : "\n");
+            }
+            body.append(block.text);
+            previousTarget = block.target;
+            previousInstruction = block.instruction;
         }
-        return true;
+        if (!blocks.empty()) {
+            complete.append("\n\n");
+            complete.append(body);
+        }
+
+        const size_t partLimit = std::min(DCR_CHAT_PART_LIMIT, DCR_CHAT_CAPACITY - messages.tailReserve);
+        if (complete.size() <= partLimit)
+            return storeParts({complete});
+
+        const std::string id = messageId();
+        unsigned numberDigits = 1;
+        std::vector<std::string> bodies;
+        for (;;) {
+            const std::string largest(numberDigits, '9');
+            const std::string firstMarker = "(" + id + " 1/" + largest + ")";
+            const std::string continuationMarker = "(" + id + " " + largest + "/" + largest + ")";
+            const std::string firstPrefix = std::string(header) + "\n\n" + firstMarker + "\n";
+            const std::string continuationPrefix = continuationMarker + "\n";
+            if (firstPrefix.size() + 4 > partLimit || continuationPrefix.size() + 4 > partLimit)
+                return false;
+            const size_t firstRoom = partLimit - firstPrefix.size();
+            const size_t continuationRoom = partLimit - continuationPrefix.size();
+
+            bodies.clear();
+            std::string current;
+            previousTarget = false;
+            previousInstruction = false;
+            std::deque<DcrChatBlock> queue(blocks.begin(), blocks.end());
+            while (!queue.empty()) {
+                auto item = std::move(queue.front());
+                queue.pop_front();
+                const size_t room = bodies.empty() ? firstRoom : continuationRoom;
+                const bool paragraph = item.target || previousTarget || item.gapBefore ||
+                                       (previousInstruction && !item.instruction);
+                const std::string separator = current.empty() ? "" : paragraph ? "\n\n" : "\n";
+                const std::string next = current + separator + item.text;
+                if (next.size() <= room) {
+                    current = next;
+                    previousTarget = item.target;
+                    previousInstruction = item.instruction;
+                } else if (!current.empty()) {
+                    bodies.push_back(std::move(current));
+                    current.clear();
+                    previousTarget = false;
+                    previousInstruction = false;
+                    queue.push_front(std::move(item));
+                } else {
+                    auto chunks = splitLongBlock(item.text, room, item.target);
+                    if (chunks.empty())
+                        return false;
+                    bodies.push_back(std::move(chunks.front()));
+                    if (chunks.size() > 1) {
+                        DcrChatBlock remainder = item;
+                        remainder.text.clear();
+                        const char *separator = item.text.find('\n') != item.text.npos ? "\n" : "";
+                        for (size_t i = 1; i < chunks.size(); ++i) {
+                            if (!remainder.text.empty())
+                                remainder.text.append(separator);
+                            remainder.text.append(chunks[i]);
+                        }
+                        queue.push_front(std::move(remainder));
+                    }
+                    previousTarget = false;
+                    previousInstruction = false;
+                }
+            }
+            if (!current.empty())
+                bodies.push_back(std::move(current));
+            if (bodies.empty() || bodies.size() > MAX_DECODED_QZSS_MESSAGES)
+                return false;
+            if (std::to_string(bodies.size()).size() <= numberDigits)
+                break;
+            ++numberDigits;
+        }
+
+        std::vector<std::string> parts;
+        parts.reserve(bodies.size());
+        for (size_t i = 0; i < bodies.size(); ++i) {
+            char marker[24];
+            const int length = std::snprintf(marker, sizeof(marker), "(%s %u/%u)\n", id.c_str(),
+                                             static_cast<unsigned>(i + 1), static_cast<unsigned>(bodies.size()));
+            if (length < 0 || static_cast<size_t>(length) >= sizeof(marker))
+                return false;
+            std::string part;
+            if (!i) {
+                part.assign(header);
+                part.append("\n\n");
+            }
+            part.append(marker, static_cast<size_t>(length));
+            part.append(bodies[i]);
+            if (part.size() > partLimit)
+                return false;
+            parts.push_back(std::move(part));
+        }
+        return storeParts(parts);
     }
 
   private:
-    std::string_view activeHeader() const { return messages.count == 1 ? header : typeHeader; }
-
-    bool startPart()
+    static bool isBoundary(std::string_view character, bool allowNakaguro)
     {
-        if (messages.count == MAX_DECODED_QZSS_MESSAGES)
+        return character == "／" || character == "　" || character == " " || (allowNakaguro && character == "・");
+    }
+
+    static bool isPunctuation(std::string_view character)
+    {
+        constexpr std::string_view punctuation[] = {"、", "。", "，", "．", "・", "：", "；", "？", "！", "）",
+                                                    "」", "』", "】", "〕", "〉", "》"};
+        return std::find(std::begin(punctuation), std::end(punctuation), character) != std::end(punctuation);
+    }
+
+    static size_t nextCharacter(std::string_view text, size_t at)
+    {
+        if (at >= text.size())
+            return text.size();
+        const uint8_t lead = static_cast<uint8_t>(text[at]);
+        const size_t length = (lead & 0x80) == 0 ? 1 : (lead & 0xE0) == 0xC0 ? 2 : (lead & 0xF0) == 0xE0 ? 3 : 4;
+        return std::min(text.size(), at + length);
+    }
+
+    static std::vector<std::string> splitLongBlock(std::string_view text, size_t room, bool target)
+    {
+        std::vector<std::string> chunks;
+        if (text.empty() || !room)
+            return chunks;
+        if (text.size() <= room) {
+            chunks.emplace_back(text);
+            return chunks;
+        }
+        if (text.find('\n') != text.npos) {
+            std::string current;
+            while (!text.empty()) {
+                const size_t end = text.find('\n');
+                const auto line = text.substr(0, end);
+                const std::string joined = current.empty() ? std::string(line) : current + "\n" + std::string(line);
+                if (joined.size() <= room) {
+                    current = joined;
+                } else {
+                    if (!current.empty()) {
+                        chunks.push_back(std::move(current));
+                        current.clear();
+                    }
+                    auto lineChunks = splitLongBlock(line, room, target);
+                    if (lineChunks.empty())
+                        return {};
+                    for (size_t i = 0; i + 1 < lineChunks.size(); ++i)
+                        chunks.push_back(std::move(lineChunks[i]));
+                    current = std::move(lineChunks.back());
+                }
+                if (end == text.npos)
+                    break;
+                text.remove_prefix(end + 1);
+            }
+            if (!current.empty())
+                chunks.push_back(std::move(current));
+            return chunks;
+        }
+
+        const bool allowNakaguro = target || text.starts_with("対象 ") || text.starts_with("震度") ||
+                                  text.starts_with("予報 ");
+        while (text.size() > room) {
+            size_t at = 0;
+            size_t end = 0;
+            size_t boundary = 0;
+            while (at < text.size()) {
+                const size_t next = nextCharacter(text, at);
+                if (next > room)
+                    break;
+                end = next;
+                if (isBoundary(text.substr(at, next - at), allowNakaguro))
+                    boundary = end;
+                at = next;
+            }
+            size_t cut = boundary ? boundary : end;
+            if (!cut)
+                return {};
+            for (;;) {
+                const size_t next = nextCharacter(text, cut);
+                if (!isPunctuation(text.substr(cut, next - cut)))
+                    break;
+                size_t previous = cut - 1;
+                while (previous && (static_cast<uint8_t>(text[previous]) & 0xC0) == 0x80)
+                    --previous;
+                cut = previous;
+                if (!cut)
+                    return {};
+            }
+            chunks.emplace_back(text.substr(0, cut));
+            text.remove_prefix(cut);
+        }
+        if (!text.empty())
+            chunks.emplace_back(text);
+        return chunks;
+    }
+
+    static void appendJsonString(SHA256 &hash, std::string_view text)
+    {
+        static constexpr char hex[] = "0123456789abcdef";
+        hash.update("\"", 1);
+        for (unsigned char value : text) {
+            char escaped[6];
+            size_t length = 1;
+            if (value == '"' || value == '\\') {
+                escaped[0] = '\\';
+                escaped[1] = static_cast<char>(value);
+                length = 2;
+            } else if (value == '\b' || value == '\f' || value == '\n' || value == '\r' || value == '\t') {
+                escaped[0] = '\\';
+                escaped[1] = value == '\b' ? 'b' : value == '\f' ? 'f' : value == '\n' ? 'n' : value == '\r' ? 'r' : 't';
+                length = 2;
+            } else if (value < 0x20) {
+                escaped[0] = '\\';
+                escaped[1] = 'u';
+                escaped[2] = '0';
+                escaped[3] = '0';
+                escaped[4] = hex[value >> 4];
+                escaped[5] = hex[value & 0x0f];
+                length = 6;
+            } else {
+                escaped[0] = static_cast<char>(value);
+            }
+            hash.update(escaped, length);
+        }
+        hash.update("\"", 1);
+    }
+
+    std::string messageId() const
+    {
+        SHA256 hash;
+        hash.reset();
+        hash.update("[", 1);
+        if (archive)
+            hash.update("null", 4);
+        else
+            appendJsonString(hash, time);
+        const char *archiveValue = archive ? ",true," : ",false,";
+        hash.update(archiveValue, std::strlen(archiveValue));
+        appendJsonString(hash, status);
+        hash.update(",", 1);
+        appendJsonString(hash, title);
+        hash.update(",[", 2);
+        for (size_t i = 0; i < blocks.size(); ++i) {
+            if (i)
+                hash.update(",", 1);
+            appendJsonString(hash, blocks[i].text);
+        }
+        hash.update("]]", 2);
+        uint8_t digest[SHA256::HASH_SIZE];
+        hash.finalize(digest, sizeof(digest));
+        static constexpr char hex[] = "0123456789ABCDEF";
+        char id[5] = {hex[digest[0] >> 4], hex[digest[0] & 0x0f], hex[digest[1] >> 4], hex[digest[1] & 0x0f], '\0'};
+        return id;
+    }
+
+    bool storeParts(const std::vector<std::string> &parts)
+    {
+        if (parts.empty() || parts.size() > MAX_DECODED_QZSS_MESSAGES)
             return false;
-        const std::string_view partHeader = messages.count == 0 ? header : typeHeader;
-        const size_t index = messages.count++;
-        char *text = messages.text[index];
-        std::memcpy(text, partHeader.data(), partHeader.size());
-        text[partHeader.size()] = '\n';
-        text[partHeader.size() + 1] = '\0';
-        messages.length[index] = static_cast<uint16_t>(partHeader.size() + 1);
+        messages.count = static_cast<uint8_t>(parts.size());
+        for (size_t i = 0; i < parts.size(); ++i) {
+            if (parts[i].size() >= DCR_CHAT_CAPACITY)
+                return false;
+            std::memcpy(messages.text[i], parts[i].data(), parts[i].size());
+            messages.text[i][parts[i].size()] = '\0';
+            messages.length[i] = static_cast<uint16_t>(parts[i].size());
+        }
         return true;
     }
 
     DecodedQzssMessages &messages;
     std::string_view header;
-    std::string_view typeHeader;
+    std::string_view time;
+    std::string_view status;
+    std::string_view title;
+    bool archive;
+    std::vector<DcrChatBlock> blocks;
 };
 
 const char *dcrName(DcrCode table, uint64_t code, const char *fallback)
@@ -1517,43 +1723,51 @@ const char *dcrName(DcrCode table, uint64_t code, const char *fallback)
     return name ? name : fallback;
 }
 
-template <typename Select> bool appendQzssRegions(DcrChat &chat, const char *prefix, unsigned count, Select select)
+bool appendDcrNotifications(DcrChat &chat, const uint8_t *frame, bool tsunamiCleared = false)
 {
-    constexpr std::string_view separator = "、";
-    char line[DCR_CHAT_CAPACITY];
-    const size_t prefixLength = std::strlen(prefix);
-    std::memcpy(line, prefix, prefixLength);
-    size_t length = prefixLength;
+    std::vector<std::string> seen;
+    char fallback[32];
+    for (unsigned i = 0; i < 3; ++i) {
+        const uint32_t code = getBits(frame, 53 + i * 9, 9);
+        if (!code || (tsunamiCleared && code != 103))
+            continue;
+        std::snprintf(fallback, sizeof(fallback), "コード %u", static_cast<unsigned>(code));
+        const char *text = dcrName(DcrCode::NotificationOnDisasterPrevention, code, fallback);
+        if (std::find(seen.begin(), seen.end(), text) != seen.end())
+            continue;
+        seen.emplace_back(text);
+        if (!chat.appendInstruction(text))
+            return false;
+    }
+    return true;
+}
+
+template <typename Select>
+bool appendQzssRegions(DcrChat &chat, const char *prefix, std::string_view separator, unsigned count, Select select,
+                       bool target = false)
+{
+    std::string line(prefix);
     for (unsigned i = 0; i < count; ++i) {
         const char *region = select(i);
         if (!region)
             continue;
-        const size_t regionLength = std::strlen(region);
-        if (length > prefixLength && length + separator.size() + regionLength > chat.bodyCapacity()) {
-            line[length] = '\0';
-            if (!chat.append("%s", line))
-                return false;
-            length = prefixLength;
-        }
-        if (length > prefixLength) {
-            std::memcpy(line + length, separator.data(), separator.size());
-            length += separator.size();
-        }
-        if (length + regionLength > chat.bodyCapacity())
-            return false;
-        std::memcpy(line + length, region, regionLength);
-        length += regionLength;
+        if (line.size() > std::strlen(prefix))
+            line.append(separator);
+        line.append(region);
     }
-    line[length] = '\0';
-    return length == prefixLength || chat.append("%s", line);
+    if (line.size() == std::strlen(prefix))
+        return true;
+    return target ? chat.appendTarget(line) : chat.appendBlock(line);
 }
 
-template <typename Select> bool appendDcrRegions(DcrChat &chat, const char *prefix, DcrCode table, unsigned count, Select select)
+template <typename Select>
+bool appendDcrRegions(DcrChat &chat, const char *prefix, DcrCode table, unsigned count, Select select, bool target = false,
+                      std::string_view separator = "・")
 {
-    return appendQzssRegions(chat, prefix, count, [&](unsigned i) {
+    return appendQzssRegions(chat, prefix, separator, count, [&](unsigned i) {
         const uint64_t code = select(i);
         return code ? dcrName(table, code, "地域名不明") : nullptr;
-    });
+    }, target);
 }
 
 const char *dcrComment(uint32_t code, char *unknownBuffer, size_t unknownBufferSize)
@@ -1679,7 +1893,7 @@ bool appendDcrComments(DcrChat &chat, const uint8_t *frame, bool warningEnded)
         else if (code && !(warningEnded && code == 149))
             comments[i] = dcrComment(code, unknownComments[i], sizeof(unknownComments[i]));
     }
-    if (evacuation && !chat.append("%s", evacuation))
+    if (evacuation && !chat.appendInstruction(evacuation))
         return false;
     for (unsigned i = 0; i < 3; ++i) {
         const char *comment = comments[i];
@@ -1687,7 +1901,7 @@ bool appendDcrComments(DcrChat &chat, const uint8_t *frame, bool warningEnded)
             (i > 0 && comments[0] && std::strcmp(comment, comments[0]) == 0) ||
             (i > 1 && comments[1] && std::strcmp(comment, comments[1]) == 0))
             continue;
-        if (!chat.append("%s", comment))
+        if (!chat.appendInstruction(comment))
             return false;
     }
     return true;
@@ -1701,15 +1915,13 @@ time_t dcrEventTime(const uint8_t *frame, unsigned firstBit, time_t issued, char
     *out = '\0';
     if (!day || hour > 23 || minute > 59)
         return 0;
-    const time_t event = issued ? findDcrEventEpoch(issued, day, hour, minute) : 0;
-    const struct tm *eventLocalTime = event ? localtime(&event) : nullptr;
-    if (eventLocalTime) {
-        std::snprintf(out, capacity, "%u日%u時%u分", static_cast<unsigned>(eventLocalTime->tm_mday),
-                      static_cast<unsigned>(eventLocalTime->tm_hour), static_cast<unsigned>(eventLocalTime->tm_min));
-    } else {
-        std::snprintf(out, capacity, "%u日%u時%u分", day, hour, minute);
-    }
-    return event;
+    time_t reference = issued ? issued : static_cast<time_t>(getValidTime(RTCQualityFromNet));
+    if (!reference)
+        reference = time(nullptr);
+    const time_t event = findDcrEventEpoch(reference, day, hour, minute);
+    if (event && formatDcrJapaneseTime(event, out, capacity))
+        return event;
+    return 0;
 }
 
 bool formatDcrCoordinates(const uint8_t *frame, unsigned bit, char *out, size_t capacity)
@@ -1729,74 +1941,150 @@ bool formatDcrCoordinates(const uint8_t *frame, unsigned bit, char *out, size_t 
     return true;
 }
 
-bool appendDcrEarthquake(DcrChat &chat, const uint8_t *frame, uint32_t hazard, bool cancelled)
+bool formatDcrCoordinatesDecimal(const uint8_t *frame, unsigned bit, char *out, size_t capacity)
+{
+    const unsigned latitudeDegrees = getBits(frame, bit + 1, 7);
+    const unsigned latitudeMinutes = getBits(frame, bit + 8, 6);
+    const unsigned latitudeSeconds = getBits(frame, bit + 14, 6);
+    const unsigned longitudeDegrees = getBits(frame, bit + 21, 8);
+    const unsigned longitudeMinutes = getBits(frame, bit + 29, 6);
+    const unsigned longitudeSeconds = getBits(frame, bit + 35, 6);
+    if (latitudeDegrees > 90 || longitudeDegrees > 180 || latitudeMinutes >= 60 || longitudeMinutes >= 60 ||
+        latitudeSeconds >= 60 || longitudeSeconds >= 60)
+        return false;
+    const auto microdegrees = [](unsigned degrees, unsigned minutes, unsigned seconds) {
+        const uint64_t totalSeconds = static_cast<uint64_t>(degrees) * 3600 + minutes * 60 + seconds;
+        return static_cast<uint32_t>((totalSeconds * 1000000 + 1800) / 3600);
+    };
+    const int32_t latitude = static_cast<int32_t>(microdegrees(latitudeDegrees, latitudeMinutes, latitudeSeconds)) *
+                             (getBit(frame, bit) ? -1 : 1);
+    const int32_t longitude = static_cast<int32_t>(microdegrees(longitudeDegrees, longitudeMinutes, longitudeSeconds)) *
+                              (getBit(frame, bit + 20) ? -1 : 1);
+    const auto decimal = [](int32_t value, char *text, size_t size) {
+        const uint32_t magnitude = static_cast<uint32_t>(value < 0 ? -static_cast<int64_t>(value) : value);
+        const int length = std::snprintf(text, size, "%s%u.%06u", value < 0 ? "-" : "", magnitude / 1000000,
+                                         magnitude % 1000000);
+        return length > 0 && static_cast<size_t>(length) < size;
+    };
+    char lat[20];
+    char lon[20];
+    if (!decimal(latitude, lat, sizeof(lat)) || !decimal(longitude, lon, sizeof(lon)))
+        return false;
+    const int length = std::snprintf(out, capacity, "%s,%s", lat, lon);
+    return length > 0 && static_cast<size_t>(length) < capacity;
+}
+
+bool appendDcrEarthquake(DcrChat &chat, const uint8_t *frame, uint32_t hazard, time_t issued, bool cancelled)
 {
     if (hazard == 1) {
         const uint32_t intensityLower = getBits(frame, 122, 4);
         const uint32_t intensityUpper = getBits(frame, 126, 4);
-        const uint32_t motionLower = getBits(frame, 47, 3);
-        const uint32_t motionUpper = getBits(frame, 50, 3);
+        if (!appendDcrRegions(chat, "", DcrCode::EewForecastRegion, 80,
+                              [&](unsigned i) { return getBit(frame, 130 + i) ? i + 1 : 0; }, true))
+            return false;
+        const char *epicenter = dcrName(DcrCode::EpicenterAndHypocenter, getBits(frame, 112, 10), "");
+        char magnitudeBuffer[24];
+        char depthBuffer[24];
+        const char *magnitude = QzssDcrCodeTables::lookup(DcrCode::EewMagnitude, getBits(frame, 105, 7), magnitudeBuffer,
+                                                           sizeof(magnitudeBuffer));
+        const char *depth = QzssDcrCodeTables::lookup(DcrCode::DepthOfHypocenter, getBits(frame, 96, 9), depthBuffer,
+                                                       sizeof(depthBuffer));
+        if (!chat.append("震央 %s", epicenter) || !chat.append("規模 M%s / 深さ %s", magnitude ? magnitude : "不明",
+                                                                depth ? depth : "不明"))
+            return false;
         if (!cancelled) {
-            const char *minIntensity =
-                intensityLower <= 10 ? dcrName(DcrCode::SeismicIntensityLowerLimit, intensityLower, nullptr) : nullptr;
-            const char *maxIntensity = intensityUpper <= (minIntensity ? 11u : 10u)
-                                           ? dcrName(DcrCode::SeismicIntensityUpperLimit, intensityUpper, nullptr)
-                                           : nullptr;
-            const char *minMotion = motionLower && motionLower <= 5
-                                        ? dcrName(DcrCode::LongPeriodGroundMotionLowerLimit, motionLower, nullptr)
-                                        : nullptr;
-            const char *maxMotion = motionUpper && motionUpper <= (minMotion ? 6u : 5u)
-                                        ? dcrName(DcrCode::LongPeriodGroundMotionUpperLimit, motionUpper, nullptr)
-                                        : nullptr;
-            if ((minIntensity && !chat.append("震度(下限): %s", minIntensity)) ||
-                (maxIntensity && !chat.append("震度(上限): %s", maxIntensity)) ||
-                (minMotion && !chat.append("長周期地震動階級(下限): %s", minMotion)) ||
-                (maxMotion && !chat.append("長周期地震動階級(上限): %s", maxMotion)))
+            const char *lower = dcrName(DcrCode::SeismicIntensityLowerLimit, intensityLower, "");
+            const char *upper = dcrName(DcrCode::SeismicIntensityUpperLimit, intensityUpper, "");
+            std::string intensity;
+            if (lower[0]) {
+                intensity = lower;
+                if (intensity.starts_with("震度"))
+                    intensity = "震度 " + intensity.substr(std::strlen("震度"));
+            }
+            if (upper[0]) {
+                if (intensity.empty()) {
+                    intensity = upper;
+                } else if (intensityUpper == 11 || std::strcmp(upper, "〜程度以上") == 0) {
+                    intensity.append("以上");
+                } else if (std::strncmp(upper, "〜", std::strlen("〜")) == 0) {
+                    intensity.append(upper);
+                } else {
+                    intensity.append("〜");
+                    intensity.append(std::strncmp(upper, "震度", std::strlen("震度")) == 0
+                                         ? upper + std::strlen("震度")
+                                         : upper);
+                }
+            }
+            if (!intensity.empty() && !chat.append("%s", intensity.c_str()))
+                return false;
+            const uint32_t motionCode = getBits(frame, 47, 3);
+            const char *motion = dcrName(DcrCode::LongPeriodGroundMotionLowerLimit, motionCode, "");
+            if (motionCode && motion[0] && std::strcmp(motion, "該当情報なし") != 0 && !chat.append("%s", motion))
                 return false;
         }
-        return appendDcrRegions(chat, "", DcrCode::EewForecastRegion, 80,
-                                [&](unsigned i) { return getBit(frame, 130 + i) ? i + 1 : 0; });
+        char occurrence[32];
+        if (dcrEventTime(frame, 80, issued, occurrence, sizeof(occurrence)) && !chat.append("発生 %s", occurrence))
+            return false;
+        return true;
     }
 
-    if (cancelled)
-        return true;
-
     if (hazard == 3) {
-        bool firstIntensity = true;
-        for (unsigned intensity = 7; intensity; --intensity) {
-            char label[32];
-            std::snprintf(label, sizeof(label), "震度: %s", dcrName(DcrCode::SeismicIntensity, intensity, "不明"));
-            bool hasRegion = false;
-            for (unsigned i = 0; i < 16; ++i) {
-                const unsigned bit = 69 + i * 9;
-                hasRegion |= getBits(frame, bit, 3) == intensity && getBits(frame, bit + 3, 6);
-            }
-            if (!hasRegion)
+        bool seen[8] = {};
+        for (unsigned i = 0; i < 16; ++i) {
+            const unsigned bit = 69 + i * 9;
+            const uint32_t intensity = getBits(frame, bit, 3);
+            if (intensity >= 8 || seen[intensity])
                 continue;
-            if ((!firstIntensity && !chat.paragraphBreak()) || !chat.append("%s", label) ||
-                !appendDcrRegions(chat, "", DcrCode::Prefecture, 16, [&](unsigned i) {
-                    const unsigned bit = 69 + i * 9;
-                    return getBits(frame, bit, 3) == intensity ? getBits(frame, bit + 3, 6) : 0;
-                }))
+            seen[intensity] = true;
+            std::string group = "震度";
+            group.append(dcrName(DcrCode::SeismicIntensity, intensity, "不明"));
+            group.push_back(' ');
+            bool firstRegion = true;
+            for (unsigned j = 0; j < 16; ++j) {
+                const unsigned regionBit = 69 + j * 9;
+                if (getBits(frame, regionBit, 3) != intensity)
+                    continue;
+                const uint32_t regionCode = getBits(frame, regionBit + 3, 6);
+                const char *region = dcrName(DcrCode::Prefecture, regionCode, nullptr);
+                if (!region)
+                    continue;
+                if (!firstRegion)
+                    group.append("・");
+                group.append(region);
+                firstRegion = false;
+            }
+            if (!firstRegion && !chat.append("%s", group.c_str()))
                 return false;
-            firstIntensity = false;
         }
+        char occurrence[32];
+        if (dcrEventTime(frame, 53, issued, occurrence, sizeof(occurrence)) &&
+            !chat.appendBlock(std::string("発生 ") + occurrence, false, false, true))
+            return false;
         return true;
     }
 
     const uint32_t epicenterCode = getBits(frame, 112, 10);
-    const char *epicenter = epicenterCode ? dcrName(DcrCode::EpicenterAndHypocenter, epicenterCode, nullptr) : nullptr;
-    char coordinates[48];
-    const bool hasCoordinates = getBits64(frame, 122, 41) && formatDcrCoordinates(frame, 122, coordinates, sizeof(coordinates));
+    const char *epicenter = dcrName(DcrCode::EpicenterAndHypocenter, epicenterCode, "");
     char magnitudeBuffer[24];
     char depthBuffer[24];
     const char *magnitude =
         QzssDcrCodeTables::lookup(DcrCode::HypocenterMagnitude, getBits(frame, 105, 7), magnitudeBuffer, sizeof(magnitudeBuffer));
     const char *depth =
         QzssDcrCodeTables::lookup(DcrCode::DepthOfHypocenter, getBits(frame, 96, 9), depthBuffer, sizeof(depthBuffer));
-    return (!epicenter || chat.append("震央地名: %s", epicenter)) &&
-           (!hasCoordinates || chat.append("緯度・経度: %s", coordinates)) && (!depth || chat.append("深さ: %s", depth)) &&
-           (!magnitude || chat.append("マグニチュード: %s", magnitude));
+    if (!chat.append("震央 %s", epicenter) || !chat.append("規模 M%s / 深さ %s", magnitude ? magnitude : "不明",
+                                                            depth ? depth : "不明"))
+        return false;
+    if (hazard == 2) {
+        char occurrence[32];
+        if (dcrEventTime(frame, 80, issued, occurrence, sizeof(occurrence)) &&
+            !chat.append("発生 %s", occurrence))
+            return false;
+        char coordinates[40];
+        if (formatDcrCoordinatesDecimal(frame, 122, coordinates, sizeof(coordinates)) &&
+            !chat.append("震央座標 %s", coordinates))
+            return false;
+    }
+    return true;
 }
 
 const char *dcrTsunamiWarning(uint32_t code)
@@ -1810,59 +2098,120 @@ const char *dcrTsunamiWarning(uint32_t code)
 
 bool appendDcrTsunami(DcrChat &chat, const uint8_t *frame, uint32_t hazard, time_t issued, bool cancelled)
 {
+    (void)issued;
     const bool domestic = hazard == 5;
     const uint32_t warning = getBits(frame, 80, 4);
-    const bool warningEnded = cancelled || (domestic && (warning == 1 || warning == 2));
-    if (!domestic && !chat.append("津波発生の可能性: %s",
-                                  dcrName(DcrCode::TsunamigenicPotential, getBits(frame, 53, 3), "津波発生の可能性不明")))
-        return false;
-
-    const unsigned heightWidth = domestic ? 4 : 9;
-    const unsigned regionWidth = domestic ? 10 : 7;
-    bool firstForecast = true;
+    const bool cleared = cancelled || (domestic && warning == 2);
+    struct Forecast {
+        std::string key;
+        std::string region;
+    };
+    std::vector<Forecast> forecasts;
+    std::vector<std::string> regions;
     for (unsigned i = 0; i < 5; ++i) {
         const unsigned bit = domestic ? 84 + i * 26 : 56 + i * 28;
+        const unsigned heightWidth = domestic ? 4 : 9;
+        const unsigned regionWidth = domestic ? 10 : 7;
         const uint32_t region = getBits(frame, bit + 12 + heightWidth, regionWidth);
         if (!region)
             continue;
-        const char *name = dcrName(domestic ? DcrCode::TsunamiForecastRegion : DcrCode::CoastalRegion, region, "対象地域不明");
-        if (!firstForecast && !chat.paragraphBreak())
-            return false;
-        firstForecast = false;
-        if (warningEnded) {
-            if (!chat.append("%s", name))
-                return false;
+        const char *name = dcrName(domestic ? DcrCode::TsunamiForecastRegion : DcrCode::CoastalRegion, region, nullptr);
+        if (!name)
             continue;
-        }
-
-        const unsigned offset = getBit(frame, bit);
+        if (std::find(regions.begin(), regions.end(), name) == regions.end())
+            regions.emplace_back(name);
         const unsigned hour = getBits(frame, bit + 1, 5);
         const unsigned minute = getBits(frame, bit + 6, 6);
-        char arrival[48] = {};
-        if (hour == 31 && minute == 63) {
-            std::snprintf(arrival, sizeof(arrival), "%s", domestic ? "到達済み" : "到達済み、または時刻不明");
-        } else if (hour <= 23 && minute <= 59) {
-            char time[28];
-            const time_t arrivalEpoch =
-                issued + offset * SEC_PER_DAY + hour * SEC_PER_HOUR + minute * SEC_PER_MIN - (issued % SEC_PER_DAY);
-            const struct tm *arrivalLocal = issued ? localtime(&arrivalEpoch) : nullptr;
-            if (arrivalLocal)
-                std::snprintf(time, sizeof(time), "%u日%u時%u分", static_cast<unsigned>(arrivalLocal->tm_mday),
-                              static_cast<unsigned>(arrivalLocal->tm_hour), static_cast<unsigned>(arrivalLocal->tm_min));
-            else
-                std::snprintf(time, sizeof(time), "%s%u時%u分", offset ? "翌日" : "当日", hour, minute);
-            std::snprintf(arrival, sizeof(arrival), "%s到達予想", time);
-        }
-
+        const unsigned localHour = hour <= 23 ? (hour + 9) % 24 : 99;
+        char timeText[8];
+        if (localHour < 24 && minute <= 59)
+            std::snprintf(timeText, sizeof(timeText), "%02u:%02u", localHour, minute);
+        else
+            std::snprintf(timeText, sizeof(timeText), "%s", domestic ? "不明" : "時刻不明");
         const uint32_t heightCode = getBits(frame, bit + 12, heightWidth);
-        const char *height =
-            dcrName(domestic ? DcrCode::TsunamiHeight : DcrCode::NorthwestPacificTsunamiHeight, heightCode, "不明");
-        if (domestic && heightCode == 13)
-            height = nullptr;
-        else if (!domestic && heightCode == 508)
-            height = "10m超";
-        if ((*arrival && !chat.append("津波到達予想時刻: %s", arrival)) ||
-            (height && !chat.append("津波の高さ: %s", height)) || !chat.append("%s", name))
+        const char *height = dcrName(domestic ? DcrCode::TsunamiHeight : DcrCode::NorthwestPacificTsunamiHeight,
+                                     heightCode, "不明");
+        std::string key;
+        if (domestic)
+            key = "到達予想 " + std::string(timeText) + "／津波高 " + height;
+        else
+            key = "🌊 到達予想 " + std::string(timeText) + "／津波高 " + height;
+        forecasts.push_back({std::move(key), name});
+    }
+
+    if (domestic) {
+        const char *warningName = dcrName(DcrCode::TsunamiWarningCode, warning, "");
+        if (warningName[0] && !chat.append("%s", warningName))
+            return false;
+        if (!appendDcrNotifications(chat, frame, cleared))
+            return false;
+        if (!regions.empty()) {
+            std::string targets;
+            for (const auto &region : regions) {
+                if (!targets.empty())
+                    targets.push_back('\n');
+                targets.append(region);
+            }
+            if (!chat.appendTarget(targets))
+                return false;
+        }
+        if (cleared)
+            return true;
+        std::vector<std::string> groups;
+        for (const auto &forecast : forecasts) {
+            if (std::find(groups.begin(), groups.end(), forecast.key) == groups.end())
+                groups.push_back(forecast.key);
+        }
+        for (const auto &group : groups) {
+            std::string text = group;
+            if (groups.size() == 1) {
+                text.append("（全対象）");
+            } else {
+                std::vector<std::string> groupedRegions;
+                for (const auto &forecast : forecasts) {
+                    if (forecast.key == group && std::find(groupedRegions.begin(), groupedRegions.end(), forecast.region) == groupedRegions.end())
+                        groupedRegions.push_back(forecast.region);
+                }
+                if (!groupedRegions.empty())
+                    text.append(" ");
+                for (size_t i = 0; i < groupedRegions.size(); ++i) {
+                    if (i)
+                        text.append("・");
+                    text.append(groupedRegions[i]);
+                }
+            }
+            if (!chat.append("%s", text.c_str()))
+                return false;
+        }
+        return true;
+    }
+
+    const uint32_t potential = getBits(frame, 53, 3);
+    if (potential == 0) {
+        if (!chat.append("津波発生の可能性なし"))
+            return false;
+    } else if (!chat.append("津波発生可能性 %s",
+                            dcrName(DcrCode::TsunamigenicPotential, potential, "不明"))) {
+        return false;
+    }
+    std::vector<std::string> groups;
+    for (const auto &forecast : forecasts) {
+        const std::string group = forecast.key + "\n" + forecast.region;
+        bool found = false;
+        for (auto &existing : groups) {
+            const size_t newline = existing.find('\n');
+            if (existing.substr(0, newline) == forecast.key) {
+                if (existing.find("\n" + forecast.region, newline) == std::string::npos)
+                    existing.append("\n").append(forecast.region);
+                found = true;
+                break;
+            }
+        }
+        if (!found)
+            groups.push_back(group);
+    }
+    for (const auto &group : groups) {
+        if (!chat.append("%s", group.c_str()))
             return false;
     }
     return true;
@@ -1890,7 +2239,7 @@ bool appendDcrNankai(DcrChat &chat, const uint8_t *frame, bool training)
     const unsigned page = getBits(frame, 201, 6);
     const unsigned total = getBits(frame, 207, 6);
     if (!page || page > total)
-        return true;
+        return false;
 
     const uint64_t key = (getBits64(frame, 14, 43) << 6) | total;
     const bool first = pages.key != key || Throttle::hasElapsed(pages.started, SEC_PER_DAY * 1000);
@@ -1906,7 +2255,7 @@ bool appendDcrNankai(DcrChat &chat, const uint8_t *frame, bool training)
     for (unsigned i = 0; i < PAGE_BYTES; ++i)
         pages.text[page - 1][i] = static_cast<char>(getBits(frame, 57 + i * 8, 8));
     if (pages.received != (uint64_t{1} << total) - 1)
-        return first;
+        return false;
 
     static char text[MAX_PAGES * PAGE_BYTES + 1];
     size_t size = 0;
@@ -1917,85 +2266,69 @@ bool appendDcrNankai(DcrChat &chat, const uint8_t *frame, bool training)
     }
     text[size] = '\0';
     sanitizeUtf8(text, sizeof(text));
-    for (char *c = text; *c; ++c) {
-        if (*c == '\r' || *c == '\n')
-            *c = ' ';
-    }
     return chat.appendText(text);
 }
 
 bool appendDcrVolcano(DcrChat &chat, const uint8_t *frame, time_t issued, bool cancelled)
 {
+    (void)cancelled;
     const unsigned volcanoCode = getBits(frame, 76, 12);
     const unsigned warningCode = getBits(frame, 69, 7);
-    if (!cancelled && !chat.append("火山名: %s", dcrName(DcrCode::VolcanoName, volcanoCode, "火山名不明")))
+    const char *volcano = dcrName(DcrCode::VolcanoName, volcanoCode, "火山名不明");
+    const char *warning = dcrName(DcrCode::VolcanicWarningCode, warningCode, "警報種別不明");
+    if (!chat.append("%s %s", volcano, warning))
         return false;
-    const uint32_t ambiguity = getBits(frame, 50, 3);
-    if (!cancelled && ambiguity <= 5) {
-        char event[48] = {};
-        if (ambiguity <= 3) {
-            dcrEventTime(frame, 53, issued, event, sizeof(event));
-        } else {
-            const unsigned day = getBits(frame, 53, 5);
-            const unsigned hour = getBits(frame, 58, 5);
-            if (day && ambiguity == 5)
-                std::snprintf(event, sizeof(event), "%u日 UTC", day);
-            else if (day && hour <= 23) {
-                const time_t time = issued ? findDcrEventEpoch(issued, day, hour, 0) : 0;
-                char local[24];
-                if (time && formatDcrLocalTime(time, local, sizeof(local), "%m月%d日 %H"))
-                    std::snprintf(event, sizeof(event), "%s時", local);
-                else
-                    std::snprintf(event, sizeof(event), "%u日 %u時 UTC", day, hour);
-            }
-        }
-        if (*event && !chat.append("日時: %s%s", event, ambiguity ? "ごろ" : ""))
-            return false;
-    }
-    if (!cancelled && !chat.append("現象: %s", dcrName(DcrCode::VolcanicWarningCode, warningCode, "警報種別不明")))
+    if (!appendDcrRegions(chat, "", DcrCode::LocalGovernment, 5,
+                          [&](unsigned i) { return getBits(frame, 88 + i * 23, 23); }, true, "\n"))
         return false;
-    bool hasRegion = false;
-    for (unsigned i = 0; i < 5; ++i)
-        hasRegion |= getBits(frame, 88 + i * 23, 23) != 0;
-    if (hasRegion && !chat.paragraphBreak())
+    char activity[32];
+    if (dcrEventTime(frame, 53, issued, activity, sizeof(activity)) &&
+        !chat.append("%s 活動 %s", volcano, activity))
         return false;
-    return appendDcrRegions(chat, "", DcrCode::LocalGovernment, 5,
-                            [&](unsigned i) { return getBits(frame, 88 + i * 23, 23); });
+    return true;
 }
 
 bool appendDcrAshFall(DcrChat &chat, const uint8_t *frame, time_t issued, bool cancelled)
 {
-    char event[40];
-    dcrEventTime(frame, 53, issued, event, sizeof(event));
-    if (!cancelled &&
-        (!chat.append("%s", dcrName(DcrCode::AshFallWarningType, getBits(frame, 69, 2), "種別不明")) ||
-         !chat.append("火山名: %s", dcrName(DcrCode::VolcanoName, getBits(frame, 71, 12), "火山名不明")) ||
-         (*event && !chat.append("日時: %s", event))))
+    (void)cancelled;
+    struct Forecast {
+        std::string heading;
+        std::string region;
+    };
+    std::vector<Forecast> forecasts;
+    if (!chat.append("%s", dcrName(DcrCode::AshFallWarningType, getBits(frame, 69, 2), "種別不明")))
         return false;
-    bool firstForecast = true;
     for (unsigned i = 0; i < 4; ++i) {
         const unsigned bit = 83 + i * 29;
         const uint32_t region = getBits(frame, bit + 6, 23);
         if (!region)
             continue;
-        const char *name = dcrName(DcrCode::LocalGovernment, region, "対象地域不明");
-        if ((!firstForecast || !cancelled) && !chat.paragraphBreak())
-            return false;
-        firstForecast = false;
-        if (cancelled) {
-            if (!chat.append("%s", name))
-                return false;
+        const char *name = dcrName(DcrCode::LocalGovernment, region, nullptr);
+        if (!name)
             continue;
-        }
         const unsigned hours = getBits(frame, bit, 3);
-        char expectedTime[24] = {};
-        const char *expectedTimeText = QzssDcrCodeTables::lookup(DcrCode::ExpectedAshFallTime, hours, expectedTime,
-                                                                 sizeof(expectedTime));
-        if ((expectedTimeText && !chat.append("基点時刻からの時間: %s", expectedTimeText)) ||
-            !chat.append("現象: %s", dcrName(DcrCode::AshFallWarningCode, getBits(frame, bit + 3, 3), "降灰内容不明")) ||
-            !chat.append("%s", name))
+        const char *elapsed = dcrName(DcrCode::ExpectedAshFallTime, hours, "不明");
+        const char *warning = dcrName(DcrCode::AshFallWarningCode, getBits(frame, bit + 3, 3), "降灰内容不明");
+        forecasts.push_back({std::string("🌋 ") + elapsed + "後 " + warning, name});
+    }
+    std::vector<std::string> groups;
+    for (const auto &forecast : forecasts) {
+        auto group = std::find_if(groups.begin(), groups.end(), [&](const std::string &text) {
+            return text.starts_with(forecast.heading + "\n");
+        });
+        if (group == groups.end())
+            groups.push_back(forecast.heading + "\n" + forecast.region);
+        else if (group->find("\n" + forecast.region) == std::string::npos)
+            group->append("\n").append(forecast.region);
+    }
+    for (const auto &group : groups) {
+        if (!chat.append("%s", group.c_str()))
             return false;
     }
+    char activity[32];
+    if (dcrEventTime(frame, 53, issued, activity, sizeof(activity)) &&
+        !chat.append("%s 活動 %s", dcrName(DcrCode::VolcanoName, getBits(frame, 71, 12), "火山名不明"), activity))
+        return false;
     return true;
 }
 
@@ -2018,57 +2351,89 @@ constexpr DcrRegionalWarnings DCR_FLOOD{53, 4, 40, 3, DcrCode::FloodWarningLevel
 constexpr unsigned DCR_MARINE_HAZARD = 14;
 constexpr DcrRegionalWarnings DCR_MARINE{53, 5, 14, 8, DcrCode::MarineWarningCode, DcrCode::MarineForecastRegion};
 
-bool appendDcrRegionalWarnings(DcrChat &chat, const uint8_t *frame, const DcrRegionalWarnings &layout, const char *state)
+bool appendDcrRegionalWarnings(DcrChat &chat, const uint8_t *frame, const DcrRegionalWarnings &layout,
+                               uint32_t weatherState)
 {
-    bool first = true;
+    struct WarningGroup {
+        uint32_t code;
+        std::string name;
+        std::vector<std::string> regions;
+    };
+    std::vector<WarningGroup> groups;
+    bool allClear = layout.warningTable == DcrCode::MarineWarningCode;
     for (unsigned i = 0; i < layout.count; ++i) {
         const uint32_t code = layout.warning(frame, i);
         const uint64_t region = layout.region(frame, i);
         if (!region)
             continue;
-        if (!first && !chat.paragraphBreak())
-            return false;
-        const char *warning = dcrName(layout.warningTable, code, "警報種別不明");
-        if (layout.warningTable == DcrCode::WeatherRelatedDisasterSubCategory) {
-            if (!chat.append("警報等情報要素: %s%s%s%s", warning, *state ? "(" : "", state,
-                             *state ? ")" : ""))
-                return false;
-        } else if (layout.warningTable == DcrCode::FloodWarningLevel) {
-            if (!chat.append("警報レベル: %s", warning))
-                return false;
-        } else if (!chat.append("警報等情報要素: %s", warning)) {
-            return false;
+        allClear &= code == 0;
+        auto group = std::find_if(groups.begin(), groups.end(), [code](const WarningGroup &item) { return item.code == code; });
+        if (group == groups.end()) {
+            groups.push_back({code, dcrName(layout.warningTable, code, "警報種別不明"), {}});
+            group = std::prev(groups.end());
         }
-        if (!chat.append("%s", dcrName(layout.regionTable, region, "地域名不明")))
+        const char *name = dcrName(layout.regionTable, region, nullptr);
+        if (name && std::find(group->regions.begin(), group->regions.end(), name) == group->regions.end())
+            group->regions.emplace_back(name);
+    }
+    for (const auto &group : groups) {
+        std::string heading;
+        if (layout.warningTable == DcrCode::WeatherRelatedDisasterSubCategory) {
+            const char *emoji = (group.code == 1 || group.code == 3) ? "💨" : group.code == 22 ? "🌪" :
+                                (group.code == 5 || group.code == 6) ? "🌊" : "🌧";
+            heading = emoji;
+            if (weatherState == 2)
+                heading.append(" 解除 ");
+            else
+                heading.push_back(' ');
+            heading.append(group.name);
+        } else if (layout.warningTable == DcrCode::FloodWarningLevel) {
+            heading = group.code == 1 ? "🌊 解除対象" : "🌊 " + group.name;
+        } else if (layout.warningTable == DcrCode::MarineWarningCode && group.code == 0) {
+            heading = "🌊 解除海域";
+        } else if (allClear) {
+            heading = "🌊 解除海域";
+        } else {
+            const char *emoji = (group.code >= 20 && group.code <= 23) ? "💨" : "🌊";
+            heading = std::string(emoji) + " " + group.name;
+        }
+        std::string text = heading;
+        for (const auto &region : group.regions)
+            text.append("\n").append(region);
+        if (!chat.appendBlock(text))
             return false;
-        first = false;
     }
     return true;
 }
 
 bool appendDcrTyphoon(DcrChat &chat, const uint8_t *frame, time_t issued)
 {
-    char event[40];
-    dcrEventTime(frame, 53, issued, event, sizeof(event));
-    const char *type = dcrName(DcrCode::TyphoonReferenceTimeType, getBits(frame, 69, 3), "基点");
-    if (!chat.append("台風番号: %s", dcrName(DcrCode::TyphoonNumber, getBits(frame, 87, 7), "台風番号不明")) ||
-        (*event && !chat.append("基点時刻: %s", event)) || !chat.append("基点時刻分類: %s", type))
+    const uint32_t number = getBits(frame, 87, 7);
+    if (number && !chat.append("台風第%02u号", static_cast<unsigned>(number)))
         return false;
-
+    char event[32];
+    if (dcrEventTime(frame, 53, issued, event, sizeof(event)) &&
+        !chat.append("基準時刻 %s（%s）", event,
+                     dcrName(DcrCode::TyphoonReferenceTimeType, getBits(frame, 69, 3), "不明")))
+        return false;
+    const uint32_t elapsed = getBits(frame, 80, 7);
+    if (elapsed && !chat.append("情報は基準時刻から%u時間後", static_cast<unsigned>(elapsed)))
+        return false;
     const uint32_t scaleCode = getBits(frame, 94, 4);
     const uint32_t intensityCode = getBits(frame, 98, 4);
-    const char *scale = scaleCode ? dcrName(DcrCode::TyphoonScaleCategory, scaleCode, "") : "";
-    const char *intensity = intensityCode ? dcrName(DcrCode::TyphoonIntensityCategory, intensityCode, "") : "";
-    const unsigned wind = getBits(frame, 154, 7);
-    char windText[32] = {};
-    if (wind >= 15 && wind <= 105)
-        std::snprintf(windText, sizeof(windText), "%u m/s", wind);
-    if (!chat.append("大きさ: %s", scale) || !chat.append("強さ: %s", intensity) ||
-        (*windText && !chat.append("最大風速: %s", windText)))
+    if ((scaleCode && !chat.append("大きさ %s", dcrName(DcrCode::TyphoonScaleCategory, scaleCode, "不明"))) ||
+        (intensityCode && !chat.append("強さ %s", dcrName(DcrCode::TyphoonIntensityCategory, intensityCode, "不明"))))
         return false;
-    char coordinates[48];
-    return !formatDcrCoordinates(frame, 102, coordinates, sizeof(coordinates)) ||
-           chat.append("緯度・経度: %s", coordinates);
+    const uint32_t pressure = getBits(frame, 143, 11);
+    const uint32_t wind = getBits(frame, 154, 7);
+    const uint32_t gust = getBits(frame, 161, 7);
+    if ((pressure && !chat.append("中心気圧 %uhPa", static_cast<unsigned>(pressure))) ||
+        (wind && !chat.append("最大風速 %um/s", static_cast<unsigned>(wind))) ||
+        (gust && !chat.append("最大瞬間風速 %um/s", static_cast<unsigned>(gust))))
+        return false;
+    char coordinates[40];
+    return !number || !formatDcrCoordinatesDecimal(frame, 102, coordinates, sizeof(coordinates)) ||
+           chat.append("台風中心 %s", coordinates);
 }
 
 bool appendDcrIntro(DcrChat &chat, const uint8_t *frame, uint32_t hazard, time_t issued, bool cancelled)
@@ -2092,9 +2457,10 @@ bool appendDcrIntro(DcrChat &chat, const uint8_t *frame, uint32_t hazard, time_t
     case 4:
         return chat.append("南海トラフ地震に関連する情報が発表されました。");
     case 5: {
-        if (!chat.append("%sを発表しました。", dcrTsunamiWarning(getBits(frame, 80, 4))))
-            return false;
         const uint32_t warning = getBits(frame, 80, 4);
+        const char *tag = warning >= 3 && warning <= 5 ? "[津波警報]" : "[津波予報]";
+        if (!chat.append("%s", tag))
+            return false;
         const bool warningEnded = cancelled || warning == 1 || warning == 2;
         return warningEnded || appendDcrComments(chat, frame, false);
     }
@@ -2105,16 +2471,44 @@ bool appendDcrIntro(DcrChat &chat, const uint8_t *frame, uint32_t hazard, time_t
     case 9:
         return chat.append("降灰に関連する情報をお知らせします。");
     case 10:
-        return chat.append("気象に関連する情報をお知らせします。");
     case 11:
-        return chat.append("河川の氾濫に関連する情報をお知らせします。");
+    case 14:
+        return true;
     case 12:
         return chat.append("台風解析・予報情報が発表されました。");
-    case 14:
-        return chat.append("海上警報が発表されました。");
     default:
         return chat.append("防災気象情報が発表されました。");
     }
+}
+
+const char *dcrChatTitle(uint32_t hazard)
+{
+    switch (hazard) {
+    case 1: return "緊急地震速報";
+    case 2: return "震源情報";
+    case 3: return "震度情報";
+    case 4: return "南海トラフ地震臨時情報";
+    case 5: return "津波情報";
+    case 6: return "北西太平洋津波情報";
+    case 8: return "火山情報";
+    case 9: return "降灰予報";
+    case 10: return "気象警報";
+    case 11: return "洪水情報";
+    case 12: return "台風情報";
+    case 14: return "海上警報";
+    default: return nullptr;
+    }
+}
+
+const char *dcrChatStatus(uint32_t hazard, uint32_t type)
+{
+    if (hazard == 6)
+        return type == 0 ? "発表" : "";
+    if (hazard == 14)
+        return type == 0 ? "発表" : type == 1 ? "訂正" : "";
+    if (hazard >= 1 && hazard <= 5)
+        return type == 0 ? "発表" : type == 2 ? "取消" : "";
+    return type == 0 ? "発表" : type == 1 ? "訂正" : type == 2 ? "取消" : "";
 }
 
 bool formatDcrMessage(const uint8_t *frame, DecodedQzssMessages &messages)
@@ -2124,7 +2518,6 @@ bool formatDcrMessage(const uint8_t *frame, DecodedQzssMessages &messages)
     const uint32_t classification = getBits(frame, 14, 3);
     const bool training = classification == 7;
     const bool cancelled = info == 2;
-    const char *category = dcrHazardText(hazard);
     const DcrRegionalWarnings *regional = nullptr;
     switch (hazard) {
     case 10:
@@ -2142,49 +2535,71 @@ bool formatDcrMessage(const uint8_t *frame, DecodedQzssMessages &messages)
         break;
     }
 
-    const bool weather = hazard == 10;
     const unsigned weatherState = getBits(frame, 53, 3);
-    const char *warningState = weather ? dcrName(DcrCode::WeatherWarningState, weatherState, "状態不明") : "";
 
     const unsigned month = getBits(frame, 21, 4);
     const unsigned day = getBits(frame, 25, 5);
     const unsigned hour = getBits(frame, 30, 5);
     const unsigned minute = getBits(frame, 35, 6);
     time_t issued = 0;
-    char issuedText[40] = "不明";
+    char issuedText[40] = "発表時刻不明";
     if (month >= 1 && month <= 12 && day >= 1 && day <= 31 && hour <= 23 && minute <= 59)
         findDcrReportEpoch(month, day, hour, minute, issued);
 
-    char classificationFallback[48];
-    const char *classificationText = dcrReportClassificationText(classification, classificationFallback,
-                                                                  sizeof(classificationFallback));
-    char header[160];
-    std::snprintf(header, sizeof(header), "防災気象情報(%s)(%s)(%s)", category,
-                  dcrInformationTypeText(hazard, info), classificationText);
-    DcrChat chat(messages, header);
-    if ((training && !chat.append("*** これは訓練です ***")) ||
-        (!training && cancelled && !chat.append("*** 取り消しされました ***")) ||
-        !appendDcrIntro(chat, frame, hazard, issued, cancelled))
-        return false;
     if (issued) {
         if (!formatDcrJapaneseTime(issued, issuedText, sizeof(issuedText)))
-            std::snprintf(issuedText, sizeof(issuedText), "不明");
+            issuedText[0] = '\0';
     } else if (month >= 1 && month <= 12 && day >= 1 && day <= 31 && hour <= 23 && minute <= 59) {
-        std::snprintf(issuedText, sizeof(issuedText), "%u月%u日%u時%u分", month, day, hour, minute);
+        std::snprintf(issuedText, sizeof(issuedText), "%02u/%02u %02u:%02u", month, day, hour, minute);
+    } else {
+        issuedText[0] = '\0';
     }
-    if (!chat.paragraphBreak() || !chat.append("発表時刻: %s", issuedText) || !chat.paragraphBreak())
-        return false;
+    const char *informationStatus = dcrChatStatus(hazard, info);
+    std::string reportStatus = informationStatus;
+    if (hazard == 14) {
+        bool anyWarning = false;
+        bool allClear = true;
+        for (unsigned i = 0; i < DCR_MARINE.count; ++i) {
+            if (!DCR_MARINE.region(frame, i))
+                continue;
+            anyWarning = true;
+            allClear &= DCR_MARINE.warning(frame, i) == 0;
+        }
+        if (anyWarning && allClear)
+            reportStatus = "解除";
+    }
+    char fallbackTitle[64];
+    const char *baseTitle = dcrChatTitle(hazard);
+    if (!baseTitle) {
+        std::snprintf(fallbackTitle, sizeof(fallbackTitle), "MT43 災害情報（コード %u）", static_cast<unsigned>(hazard));
+        baseTitle = fallbackTitle;
+    }
+    std::string title = baseTitle;
+    if (informationStatus[0] && std::strcmp(informationStatus, "発表") != 0) {
+        title.append("（");
+        title.append(informationStatus);
+        title.append("）");
+    }
+    std::string header;
+    if (training)
+        header.append("【訓練】 ");
+    header.append(issuedText);
+    header.append(" 発表\n");
+    header.append(title);
+    DcrChat chat(messages, header, issuedText, reportStatus, title);
     bool ok = true;
     switch (hazard) {
     case 1:
     case 2:
+        ok = appendDcrNotifications(chat, frame) && appendDcrEarthquake(chat, frame, hazard, issued, cancelled);
+        break;
     case 3:
-        ok = appendDcrEarthquake(chat, frame, hazard, cancelled);
+        ok = appendDcrEarthquake(chat, frame, hazard, issued, cancelled);
         break;
     case 4:
-        if (!cancelled && !chat.append("地震関連情報: %s", dcrNankaiStatus(getBits(frame, 53, 4))))
+        if (!chat.appendBlock(dcrName(DcrCode::InformationSerialCode, getBits(frame, 53, 4), "情報番号不明")))
             return false;
-        ok = cancelled || appendDcrNankai(chat, frame, training);
+        ok = appendDcrNankai(chat, frame, training);
         break;
     case 5:
     case 6:
@@ -2199,10 +2614,13 @@ bool formatDcrMessage(const uint8_t *frame, DecodedQzssMessages &messages)
     case 10:
     case 11:
     case 14:
-        ok = appendDcrRegionalWarnings(chat, frame, *regional, warningState);
+        ok = appendDcrRegionalWarnings(chat, frame, *regional, weatherState);
         break;
     case 12:
-        ok = cancelled || appendDcrTyphoon(chat, frame, issued);
+        ok = cancelled ? chat.append("解除") : appendDcrTyphoon(chat, frame, issued);
+        break;
+    default:
+        ok = chat.append("この災害種別の詳細項目は未対応です。入力電文を保持しています。");
         break;
     }
     return ok && chat.finish();
@@ -2299,6 +2717,62 @@ bool appendDcxEllipseDetails(DecodedQzssMessages &messages, const uint8_t *frame
            appendDecodedQzssFixed(messages, "A14/長半径", static_cast<int32_t>(majorRadius), 3, "km") &&
            appendDecodedQzssFixed(messages, "A15/短半径", static_cast<int32_t>(minorRadius), 3, "km") &&
            appendDecodedQzssFixed(messages, "A16/楕円方位", azimuthCentiDegrees, 2, "°");
+}
+
+bool formatDcxCoordinate(int32_t valueE6, char *output, size_t capacity)
+{
+    const uint32_t magnitude = static_cast<uint32_t>(valueE6 < 0 ? -static_cast<int64_t>(valueE6) : valueE6);
+    const int length = std::snprintf(output, capacity, "%s%u.%06u", valueE6 < 0 ? "-" : "", magnitude / 1000000,
+                                     magnitude % 1000000);
+    return length > 0 && static_cast<size_t>(length) < capacity;
+}
+
+bool appendDcxChatEllipse(DcrChat &chat, const char *name, int32_t latitudeE6, int32_t longitudeE6,
+                          uint32_t majorRadiusMicroKm, uint32_t minorRadiusMicroKm, int32_t azimuthMicroDegrees)
+{
+    char latitude[16];
+    char longitude[16];
+    char majorRadius[20];
+    char minorRadius[20];
+    char azimuth[20];
+    if (!formatDcxCoordinate(latitudeE6, latitude, sizeof(latitude)) ||
+        !formatDcxCoordinate(longitudeE6, longitude, sizeof(longitude)))
+        return false;
+
+    auto formatDecimal = [](uint32_t value, uint32_t scale, char *output, size_t capacity) {
+        const uint32_t decimals = scale == 100 ? 2 : scale == 1000 ? 3 : 6;
+        int length = std::snprintf(output, capacity, "%u.%0*u", static_cast<unsigned>(value / scale),
+                                   static_cast<int>(decimals), static_cast<unsigned>(value % scale));
+        if (length <= 0 || static_cast<size_t>(length) >= capacity)
+            return false;
+        while (length > 0 && output[length - 1] == '0')
+            output[--length] = '\0';
+        if (length > 0 && output[length - 1] == '.')
+            output[--length] = '\0';
+        return true;
+    };
+    const uint32_t azimuthMagnitude = static_cast<uint32_t>(azimuthMicroDegrees < 0
+                                                                ? -static_cast<int64_t>(azimuthMicroDegrees)
+                                                                : azimuthMicroDegrees);
+    if (!formatDecimal(majorRadiusMicroKm, 1000000, majorRadius, sizeof(majorRadius)) ||
+        !formatDecimal(minorRadiusMicroKm, 1000000, minorRadius, sizeof(minorRadius)) ||
+        !formatDecimal(azimuthMagnitude, 1000000, azimuth, sizeof(azimuth)))
+        return false;
+    if (azimuthMicroDegrees < 0) {
+        char signedAzimuth[sizeof(azimuth) + 1];
+        std::snprintf(signedAzimuth, sizeof(signedAzimuth), "-%s", azimuth);
+        std::snprintf(azimuth, sizeof(azimuth), "%s", signedAzimuth);
+    }
+
+    return chat.append("%s %s,%s", name, latitude, longitude) &&
+           chat.append("長半径 %skm／短半径 %skm／方位 %s°（東基準）", majorRadius, minorRadius, azimuth);
+}
+
+uint32_t dcxRefinedRadiusMicroKm(uint32_t radiusCode, uint32_t refinementCode)
+{
+    const uint64_t radius = static_cast<uint64_t>(dcxEllipseRadiusMilliKm(radiusCode)) * 1000;
+    const uint64_t previous = radiusCode ? static_cast<uint64_t>(dcxEllipseRadiusMilliKm(radiusCode - 1)) * 1000 : 0;
+    return static_cast<uint32_t>(radius - ((radius - previous) * refinementCode + 4) / 8);
 }
 
 bool appendDcxA18Fields(DecodedQzssMessages &messages, const uint8_t *frame, uint32_t hazard, DcrChat *chat = nullptr)
@@ -2463,26 +2937,23 @@ const DcxJAlertInstruction *dcxJAlertInstruction(uint32_t code)
 
 bool appendDcxChatInstruction(DcrChat &chat, bool japan, bool regionalLibrary, uint32_t code, const DcxJAlertInstruction *jAlert)
 {
-    if (!code)
-        return chat.append("行動: 指示なし");
-    if (jAlert)
-        return !jAlert->action[0] || chat.append("行動: %s", jAlert->action);
-    if (japan) {
-        if (code == 126 || code == 136)
-            return true;
+    (void)jAlert;
+    if (!code || code == 126 || code == 136)
+        return true;
+    if (japan && regionalLibrary) {
         char text[144];
         formatDcxInstruction(code, text, sizeof(text));
-        return chat.append("行動: %s", code < 128 || code > 135 ? text : "行動指示の詳細は不明");
+        return chat.appendInstruction(text);
     }
     if (regionalLibrary)
-        return chat.append("行動: 詳細不明");
+        return true;
 
     const uint32_t actionA = code >> 5;
     const uint32_t actionB = code & 0x1f;
     const char *a = dcxInternationalInstructionA(actionA);
     const char *b = dcxInternationalInstructionB(actionB);
-    return (!actionA || chat.append("行動: %s", a)) &&
-           (!actionB || std::strcmp(a, b) == 0 || chat.append("行動: %s", b));
+    return (!actionA || chat.appendInstruction(a)) &&
+           (!actionB || std::strcmp(a, b) == 0 || chat.appendInstruction(b));
 }
 
 const char *dcxMunicipality(uint32_t code)
@@ -2495,25 +2966,65 @@ const char *dcxMunicipality(uint32_t code)
 
 bool appendDcxChatTarget(DcrChat &chat, const uint8_t *frame, bool japan, bool jAlert, bool hasEllipse)
 {
+    (void)hasEllipse;
     if (jAlert) {
         if (getBit(frame, 146)) {
             if (!getBits64(frame, 147, 64))
-                return chat.append("対象: 指定なし");
-            return appendQzssRegions(chat, "対象: ", 4,
-                                     [&](unsigned i) { return dcxMunicipality(getBits(frame, 147 + i * 16, 16)); });
+                return true;
+            std::string regions;
+            for (unsigned i = 0; i < 4; ++i) {
+                const char *region = dcxMunicipality(getBits(frame, 147 + i * 16, 16));
+                if (!region)
+                    continue;
+                if (!regions.empty())
+                    regions.append("・");
+                regions.append(region);
+            }
+            return regions.empty() || chat.appendTarget(regions);
         }
         const uint64_t prefectures = getBits64(frame, 147, 47);
         if (!prefectures)
-            return chat.append("対象: 指定なし");
+            return true;
         if (prefectures == ((uint64_t{1} << 47) - 1))
-            return chat.append("対象: 全国");
-        return appendDcrRegions(chat, "対象: ", DcrCode::Prefecture, 47,
-                                [&](unsigned i) { return (prefectures & (uint64_t{1} << i)) ? i + 1 : 0; });
+            return chat.appendTarget("全国");
+        std::string regions;
+        for (unsigned i = 0; i < 47; ++i) {
+            if (!(prefectures & (uint64_t{1} << i)))
+                continue;
+            const char *region = dcrName(DcrCode::Prefecture, i + 1, nullptr);
+            if (!region)
+                continue;
+            if (!regions.empty())
+                regions.append("・");
+            regions.append(region);
+        }
+        return regions.empty() || chat.appendTarget(regions);
     }
     const char *municipality = japan ? dcxMunicipality(getBits(frame, 146, 16)) : nullptr;
     if (municipality)
-        return chat.append("対象: %s%s", municipality, hasEllipse ? "（詳細範囲あり）" : "");
-    return !hasEllipse || chat.append("対象: 楕円範囲あり");
+        return chat.appendTarget(municipality);
+    return true;
+}
+
+const char *dcxChatHazardTitle(uint32_t hazard, char *fallback, size_t capacity)
+{
+    if (const char *name = QzssDcxHazardNames::lookup(hazard))
+        return name;
+    std::snprintf(fallback, capacity, "災害情報 コード %u", static_cast<unsigned>(hazard));
+    return fallback;
+}
+
+const char *dcxChatProviderGroup(uint32_t country, uint32_t provider)
+{
+    if (country != 111)
+        return nullptr;
+    switch (provider) {
+    case 1: return "Lアラート";
+    case 2: return "Jアラート・消防庁";
+    case 3: return "Jアラート・関係省庁";
+    case 4: return "自治体";
+    default: return nullptr;
+    }
 }
 
 bool formatDcxChatMessage(const uint8_t *frame, DecodedQzssMessages &messages)
@@ -2523,68 +3034,124 @@ bool formatDcxChatMessage(const uint8_t *frame, DecodedQzssMessages &messages)
     const uint32_t provider = getBits(frame, 35, 5);
     const uint32_t hazard = getBits(frame, 40, 7);
     const uint32_t severity = getBits(frame, 47, 2);
+    const uint32_t onsetWeek = getBits(frame, 49, 1);
+    const uint32_t onsetMinute = getBits(frame, 50, 14);
+    const uint32_t duration = getBits(frame, 64, 2);
+    const uint32_t code = getBits(frame, 70, 10);
+    const bool regionalLibrary = getBit(frame, 66);
     const bool japan = country == 111;
     const bool jAlert = japan && (provider == 2 || provider == 3);
     const bool local = japan && provider == 4;
-    if (japan && (provider < 1 || provider > 4))
-        return false;
-
-    const uint32_t code = getBits(frame, 70, 10);
-    const bool regionalLibrary = getBit(frame, 66);
-    const bool supportedLibrary = !japan || (regionalLibrary && getBits(frame, 67, 3) == 0);
-    const bool instructionTest = japan && supportedLibrary && (code == 126 || (jAlert && code == 136));
-    const DcxJAlertInstruction *instruction = jAlert && supportedLibrary ? dcxJAlertInstruction(code) : nullptr;
-    const bool cleared = type == 3 || (instruction && instruction->allClear);
-    const char *headline = instruction && type != 3 && !instructionTest ? instruction->headline : "";
-    const char *source = jAlert ? "Jアラート" : local ? "自治体情報" : japan ? "Lアラート" : "海外機関";
-    const char *hazardText = dcxHazardText(hazard);
+    const bool test = type == 0 || hazard == 13 || hazard == 113 || code == 126 || (jAlert && code == 136);
+    const DcxJAlertInstruction *instruction = jAlert ? dcxJAlertInstruction(code) : nullptr;
+    const bool allClear = instruction && instruction->allClear;
+    const bool cancelled = type == 3;
+    const bool cleared = allClear || cancelled;
+    const char *status = test ? "試験" : allClear ? "避難解除" : cancelled ? (jAlert ? "誤報取消" : "解除") :
+                         type == 2 ? "更新" : "警報";
+    const char *hazardText = QzssDcxHazardNames::lookup(hazard);
+    char fallbackHazard[48];
     if (!hazardText)
-        hazardText = "災害種別不明";
-
-    DcrChat chat(messages, "災危通報（DCX）");
-    if (!chat.append("情報: %s（%s）", source, dcxMessageTypeText(type)))
-        return false;
-
-    const char *providerName = dcxProviderText(country, provider);
-    char origin[128];
-    if (japan || std::strcmp(providerName, "国・地域別定義") == 0 || std::strcmp(providerName, "未使用") == 0)
-        std::snprintf(origin, sizeof(origin), "%s", japan ? providerName : dcxCountryText(country));
-    else
-        std::snprintf(origin, sizeof(origin), "%s・%s", dcxCountryText(country), providerName);
-    if (*origin && !chat.append("発表元: %s", origin))
-        return false;
-
-    if (headline[0]) {
-        if (!chat.append("内容: %s", headline))
-            return false;
-    } else if (hazard && std::strcmp(hazardText, "未使用") != 0 && !chat.append("内容: %s", hazardText)) {
-        return false;
+        hazardText = dcxChatHazardTitle(hazard, fallbackHazard, sizeof(fallbackHazard));
+    const char *providerGroup = dcxChatProviderGroup(country, provider);
+    std::string header = std::strcmp(status, "試験") == 0 ? "【試験】" : "[" + std::string(status) + "]";
+    if (providerGroup) {
+        header.push_back(' ');
+        header.append(providerGroup);
     }
-    if (severity && !cleared && type != 0 && !instructionTest && !chat.append("重大度: %s", dcxSeverityText(severity)))
+    header.push_back('\n');
+    header.append(hazardText);
+    DcrChat chat(messages, header, {}, status, hazardText, true);
+
+    const bool instructionSupported = japan;
+    if (instructionSupported && !appendDcxChatInstruction(chat, japan, regionalLibrary, code, instruction))
         return false;
 
-    const uint32_t onsetWeek = getBits(frame, 49, 1);
-    const uint32_t onset = getBits(frame, 50, 14);
-    char onsetText[32];
-    if (!cleared && type != 0 && formatDcxOnsetLocalTime(onsetWeek, onset, onsetText, sizeof(onsetText)) &&
-        !chat.append("発生: %s", onsetText))
-        return false;
-    if (!instructionTest && type != 3) {
-        if (!supportedLibrary) {
-            if (!chat.append("行動: 詳細不明"))
-                return false;
-        } else if (!appendDcxChatInstruction(chat, japan, regionalLibrary, code, instruction)) {
-            return false;
-        }
-    }
-    const bool hasMainArea = !jAlert && getBits64(frame, 80, 49);
-    const bool hasAdditionalArea = local && !cleared && getBits64(frame, 162, 52);
-    if (!appendDcxChatTarget(chat, frame, japan, jAlert, hasMainArea || hasAdditionalArea))
-        return false;
+    const uint32_t extraArea = getBits64(frame, 163, 49);
+    const bool hasAdditionalArea = local && extraArea != 0;
     if (hasAdditionalArea &&
-        !chat.append("行動: %s", getBit(frame, 162) ? "追加の対象地域へ避難" : "追加の対象地域から離れる"))
+        !chat.append(getBit(frame, 162) ? "追加範囲へ移動" : "追加範囲から離れる"))
         return false;
 
+    if (!japan || provider < 1 || provider > 4) {
+        if (!chat.append("対象範囲は未対応形式です（国コード %u／配信元コード %u）。元電文を確認してください。",
+                         static_cast<unsigned>(country), static_cast<unsigned>(provider)))
+            return false;
+    }
+
+    const bool hasMainArea = japan && provider >= 1 && provider <= 4 && !jAlert && getBits64(frame, 80, 49) != 0;
+    const uint32_t setting = getBits(frame, 129, 2);
+    if (hasMainArea && setting != 0 &&
+        !chat.append("楕円補正コード %u は未対応のため、中心座標は基本値です。", static_cast<unsigned>(setting)))
+        return false;
+    if (japan && provider >= 1 && provider <= 4 && !appendDcxChatTarget(chat, frame, japan, jAlert, hasMainArea))
+        return false;
+
+    if (!test && !cleared && !jAlert && severity && !chat.append("重大度 %s", dcxSeverityText(severity)))
+        return false;
+    char onsetText[32];
+    if (!test && !cleared && onsetMinute &&
+        formatDcxOnsetLocalTime(onsetWeek, onsetMinute, onsetText, sizeof(onsetText)) &&
+        !chat.append("発生見込み %s", onsetText))
+        return false;
+    const uint32_t durationCode = duration;
+    static constexpr const char *const durationText[] = {"", "〜6時間", "6時間〜12時間", "12時間〜24時間"};
+    if (durationCode && !chat.append("継続見込み %s", durationText[durationCode]))
+        return false;
+
+    if (hasMainArea) {
+        const uint32_t latitude = getBits(frame, 80, 16);
+        const uint32_t longitude = getBits(frame, 96, 17);
+        const uint32_t major = getBits(frame, 113, 5);
+        const uint32_t minor = getBits(frame, 118, 5);
+        const uint32_t bearing = getBits(frame, 123, 6);
+        int32_t latitudeE6 = -90000000 +
+                             static_cast<int32_t>((static_cast<uint64_t>(latitude) * 180000000 + 32767) / 65535);
+        int32_t longitudeE6 = -180000000 +
+                              static_cast<int32_t>((static_cast<uint64_t>(longitude) * 360000000 + 65535) / 131071);
+        uint32_t majorMicroKm = static_cast<uint32_t>(dcxEllipseRadiusMilliKm(major) * 1000);
+        uint32_t minorMicroKm = static_cast<uint32_t>(dcxEllipseRadiusMilliKm(minor) * 1000);
+        if (setting == 0) {
+            static constexpr int32_t latitudeRefinementMicroDegrees[] = {0, 343, 687, 1030, 1373, 1717, 2060, 2403};
+            const uint32_t latitudeRefinement = getBits(frame, 131, 3);
+            const uint32_t longitudeRefinement = getBits(frame, 134, 3);
+            const uint32_t majorRefinement = getBits(frame, 137, 3);
+            const uint32_t minorRefinement = getBits(frame, 140, 3);
+            latitudeE6 += latitudeRefinementMicroDegrees[latitudeRefinement];
+            longitudeE6 += static_cast<int32_t>((static_cast<uint64_t>(longitudeRefinement) * 360000000 + 524284) /
+                                                1048568);
+            if (longitudeE6 > 180000000)
+                longitudeE6 -= 360000000;
+            else if (longitudeE6 < -180000000)
+                longitudeE6 += 360000000;
+            majorMicroKm = dcxRefinedRadiusMicroKm(major, majorRefinement);
+            minorMicroKm = dcxRefinedRadiusMicroKm(minor, minorRefinement);
+        }
+        const int32_t azimuthMicroDegrees = -90000000 + static_cast<int32_t>(bearing * 180000000 / 64);
+        if (!appendDcxChatEllipse(chat, "主範囲中心", latitudeE6, longitudeE6, majorMicroKm, minorMicroKm,
+                                  azimuthMicroDegrees))
+            return false;
+    }
+
+    if (hasAdditionalArea) {
+        const uint32_t latitude = getBits(frame, 163, 17);
+        const uint32_t longitude = getBits(frame, 180, 17);
+        const uint32_t major = getBits(frame, 197, 5);
+        const uint32_t minor = getBits(frame, 202, 5);
+        const uint32_t bearing = getBits(frame, 207, 7);
+        const int32_t latitudeE6 = -90000000 +
+                                   static_cast<int32_t>((static_cast<uint64_t>(latitude) * 180000000 + 65535) / 131071);
+        int32_t longitudeE6 = 45000000 +
+                              static_cast<int32_t>((static_cast<uint64_t>(longitude) * 180000000 + 65535) / 131071);
+        if (longitudeE6 > 180000000)
+            longitudeE6 -= 360000000;
+        const int32_t azimuthMicroDegrees = -90000000 + static_cast<int32_t>(bearing * 180000000 / 128);
+        const uint32_t majorMicroKm = static_cast<uint32_t>(dcxEllipseRadiusMilliKm(major) * 1000);
+        const uint32_t minorMicroKm = static_cast<uint32_t>(dcxEllipseRadiusMilliKm(minor) * 1000);
+        if (!appendDcxChatEllipse(chat, "追加範囲中心", latitudeE6, longitudeE6, majorMicroKm, minorMicroKm,
+                                  azimuthMicroDegrees))
+            return false;
+    }
     return chat.finish();
 }
 

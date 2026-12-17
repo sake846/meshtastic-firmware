@@ -87,10 +87,17 @@ inline bool parseChatPart(std::string_view text, uint8_t maxParts, ChatPart &par
     const bool azarashiDcx = header.starts_with("### DCX Message - ");
     const bool legacyDcr = type == "DCR" && (header.size() == 3 || header[3] == ' ');
     const bool legacyDcx = type == "DCX" && (header.size() == 3 || header[3] == ' ');
-    if (!summaryDcr && !summaryDcx && !azarashiDcr && !azarashiDcx && !legacyDcr && !legacyDcx)
+    const bool meshtasticDcr = header.starts_with("【訓練】 ") ||
+                               (header.size() >= 6 && header[2] == '/' && header[5] == ' ');
+    const bool meshtasticDcx = header.starts_with("【試験】") || header.starts_with("[警報]") ||
+                               header.starts_with("[更新]") || header.starts_with("[解除]") ||
+                               header.starts_with("[避難解除]") || header.starts_with("[誤報取消]") ||
+                               header.starts_with("[状態不明]");
+    if (!summaryDcr && !summaryDcx && !azarashiDcr && !azarashiDcx && !legacyDcr && !legacyDcx &&
+        !meshtasticDcr && !meshtasticDcx)
         return false;
 
-    part = {text, 1, 1, summaryDcx || azarashiDcx || legacyDcx, 0, false};
+    part = {text, 1, 1, summaryDcx || azarashiDcx || legacyDcx || meshtasticDcx, 0, false};
     const size_t marker = (summaryDcr || summaryDcx || azarashiDcr || azarashiDcx) ? header.rfind(" (") : 3;
     if (marker != header.npos && header.substr(marker, 2) == " (") {
         size_t field = marker + 2;
@@ -109,6 +116,48 @@ inline bool parseChatPart(std::string_view text, uint8_t maxParts, ChatPart &par
             part.total < 2 || part.number > part.total)
             return false;
     }
+
+    const auto readVisiblePartMarker = [&](std::string_view line) {
+        if (line.size() < 10 || line.front() != '(')
+            return false;
+        size_t field = 1;
+        for (unsigned i = 0; i < 4; ++i) {
+            const char digit = line[field++];
+            if (!((digit >= '0' && digit <= '9') || (digit >= 'A' && digit <= 'F')))
+                return false;
+        }
+        if (field >= line.size() || line[field++] != ' ')
+            return false;
+        const auto readNumber = [&](uint8_t &value) {
+            unsigned number = 0;
+            const size_t start = field;
+            while (field < line.size() && line[field] >= '0' && line[field] <= '9') {
+                number = number * 10 + static_cast<unsigned>(line[field++] - '0');
+                if (number > maxParts)
+                    return false;
+            }
+            value = static_cast<uint8_t>(number);
+            return field != start && value != 0;
+        };
+        if (!readNumber(part.number) || field >= line.size() || line[field++] != '/' || !readNumber(part.total) ||
+            field + 1 != line.size() || line[field] != ')' || part.total < 2 || part.number > part.total)
+            return false;
+        return true;
+    };
+    std::string_view markerLine;
+    if (text.starts_with("(")) {
+        markerLine = text.substr(0, lineEnd);
+    } else {
+        const size_t markerStart = text.find("\n\n(");
+        if (markerStart != text.npos) {
+            const size_t start = markerStart + 2;
+            const size_t end = text.find('\n', start);
+            if (end != text.npos)
+                markerLine = text.substr(start, end - start);
+        }
+    }
+    if (!markerLine.empty() && !readVisiblePartMarker(markerLine))
+        return false;
 
     if (part.number == part.total)
         part.hasId = parseReportId(part.text, part.id);
