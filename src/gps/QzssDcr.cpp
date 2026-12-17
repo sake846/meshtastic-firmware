@@ -927,43 +927,62 @@ const char *dcrHazardText(uint32_t hazard)
     case 1:
         return "緊急地震速報";
     case 2:
-        return "震源情報";
+        return "震源";
     case 3:
-        return "震度情報";
+        return "震度";
     case 4:
-        return "南海トラフ地震情報";
+        return "南海トラフ地震";
     case 5:
-        return "津波情報";
+        return "津波";
     case 6:
-        return "北西太平洋津波情報";
+        return "北西太平洋津波";
     case 8:
-        return "火山情報";
+        return "火山";
     case 9:
-        return "降灰情報";
+        return "降灰";
     case 10:
-        return "気象情報";
+        return "気象";
     case 11:
-        return "洪水情報";
+        return "洪水";
     case 12:
-        return "台風情報";
+        return "台風";
     case 14:
-        return "海上警報";
+        return "海上";
     default:
         return "災危通報（種別不明）";
     }
 }
 
+const char *dcrReportClassificationText(uint32_t classification, char *fallback, size_t capacity)
+{
+    switch (classification) {
+    case 1:
+        return "最優先";
+    case 2:
+        return "優先";
+    case 3:
+        return "通常";
+    case 7:
+        return "訓練/試験";
+    default:
+        std::snprintf(fallback, capacity, "通報区分(コード番号：%u)", static_cast<unsigned>(classification));
+        return fallback;
+    }
+}
+
 const char *dcrInformationTypeText(uint32_t hazard, uint32_t infoType)
 {
-    if (hazard == 6)
-        return infoType == 0 ? "発表" : "仕様外";
-    if (hazard == 14)
-        return infoType == 0 ? "発表" : infoType == 1 ? "訂正" : "仕様外";
-    if (hazard >= 1 && hazard <= 5)
-        return infoType == 0 ? "発表" : infoType == 2 ? "取消" : "仕様外";
-    if (hazard == 8 || (hazard >= 9 && hazard <= 12))
-        return infoType == 0 ? "発表" : infoType == 1 ? "訂正" : infoType == 2 ? "取消" : "仕様外";
-    return infoType < 3 ? (infoType == 0 ? "発表" : infoType == 1 ? "訂正" : "取消") : "未定義";
+    (void)hazard;
+    switch (infoType) {
+    case 0:
+        return "発表";
+    case 1:
+        return "訂正";
+    case 2:
+        return "取消";
+    default:
+        return "情報形態不明";
+    }
 }
 
 time_t findDcrEventEpoch(time_t reportEpoch, unsigned day, unsigned hour, unsigned minute);
@@ -973,7 +992,7 @@ bool formatDcrJapaneseTime(time_t timestamp, char *output, size_t capacity)
     const struct tm *localTimeValue = localtime(&timestamp);
     if (!localTimeValue)
         return false;
-    const int length = std::snprintf(output, capacity, "%u月%u日 %02u:%02u",
+    const int length = std::snprintf(output, capacity, "%u月%u日%u時%u分",
                                      static_cast<unsigned>(localTimeValue->tm_mon + 1),
                                      static_cast<unsigned>(localTimeValue->tm_mday),
                                      static_cast<unsigned>(localTimeValue->tm_hour),
@@ -993,13 +1012,13 @@ bool formatDcrJapaneseEventTime(const uint8_t *frame, unsigned firstBit, time_t 
         const struct tm *localTimeValue = localtime(&event);
         if (!localTimeValue)
             return false;
-        const int length = std::snprintf(output, capacity, "%u日 %02u:%02u",
+        const int length = std::snprintf(output, capacity, "%u日%u時%u分",
                                          static_cast<unsigned>(localTimeValue->tm_mday),
                                          static_cast<unsigned>(localTimeValue->tm_hour),
                                          static_cast<unsigned>(localTimeValue->tm_min));
         return length > 0 && static_cast<size_t>(length) < capacity;
     }
-    const int length = std::snprintf(output, capacity, "%u日 %02u:%02u", day, hour, minute);
+    const int length = std::snprintf(output, capacity, "%u日%u時%u分", day, hour, minute);
     return length > 0 && static_cast<size_t>(length) < capacity;
 }
 
@@ -1448,6 +1467,8 @@ class DcrChat
         return true;
     }
 
+    bool paragraphBreak() { return appendText("\n\n", false, '\0'); }
+
     bool finish()
     {
         if (messages.count < 2)
@@ -1658,7 +1679,7 @@ bool appendDcrComments(DcrChat &chat, const uint8_t *frame, bool warningEnded)
         else if (code && !(warningEnded && code == 149))
             comments[i] = dcrComment(code, unknownComments[i], sizeof(unknownComments[i]));
     }
-    if (evacuation && !chat.append("行動: %s", evacuation))
+    if (evacuation && !chat.append("%s", evacuation))
         return false;
     for (unsigned i = 0; i < 3; ++i) {
         const char *comment = comments[i];
@@ -1666,7 +1687,7 @@ bool appendDcrComments(DcrChat &chat, const uint8_t *frame, bool warningEnded)
             (i > 0 && comments[0] && std::strcmp(comment, comments[0]) == 0) ||
             (i > 1 && comments[1] && std::strcmp(comment, comments[1]) == 0))
             continue;
-        if (!chat.append("内容: %s", comment))
+        if (!chat.append("%s", comment))
             return false;
     }
     return true;
@@ -1681,28 +1702,14 @@ time_t dcrEventTime(const uint8_t *frame, unsigned firstBit, time_t issued, char
     if (!day || hour > 23 || minute > 59)
         return 0;
     const time_t event = issued ? findDcrEventEpoch(issued, day, hour, minute) : 0;
-    if (!event || !formatDcrLocalTime(event, out, capacity))
-        std::snprintf(out, capacity, "%u日 %02u:%02u UTC", day, hour, minute);
-    return event;
-}
-
-bool appendDcrRange(DcrChat &chat, const char *label, const char *lower, const char *upper)
-{
-    const size_t labelLength = std::strlen(label);
-    const auto value = [label, labelLength](const char *text) {
-        return std::strncmp(text, label, labelLength) == 0 ? text + labelLength : text;
-    };
-    if (lower && upper && std::strcmp(lower, upper) != 0) {
-        const char *upperText = value(upper);
-        const bool openEnded = std::strncmp(upperText, "〜", std::strlen("〜")) == 0;
-        return openEnded ? chat.append("%s: %s%s", label, value(lower), upperText)
-                         : chat.append("%s: %s〜%s", label, value(lower), upperText);
+    const struct tm *eventLocalTime = event ? localtime(&event) : nullptr;
+    if (eventLocalTime) {
+        std::snprintf(out, capacity, "%u日%u時%u分", static_cast<unsigned>(eventLocalTime->tm_mday),
+                      static_cast<unsigned>(eventLocalTime->tm_hour), static_cast<unsigned>(eventLocalTime->tm_min));
+    } else {
+        std::snprintf(out, capacity, "%u日%u時%u分", day, hour, minute);
     }
-    if (lower && !upper)
-        return chat.append("%s: 下限%s", label, value(lower));
-    if (!lower && upper)
-        return chat.append("%s: 上限%s", label, value(upper));
-    return !lower || chat.append("%s: %s", label, value(lower));
+    return event;
 }
 
 bool formatDcrCoordinates(const uint8_t *frame, unsigned bit, char *out, size_t capacity)
@@ -1722,7 +1729,7 @@ bool formatDcrCoordinates(const uint8_t *frame, unsigned bit, char *out, size_t 
     return true;
 }
 
-bool appendDcrEarthquake(DcrChat &chat, const uint8_t *frame, uint32_t hazard, time_t issued, bool cancelled)
+bool appendDcrEarthquake(DcrChat &chat, const uint8_t *frame, uint32_t hazard, bool cancelled)
 {
     if (hazard == 1) {
         const uint32_t intensityLower = getBits(frame, 122, 4);
@@ -1741,30 +1748,38 @@ bool appendDcrEarthquake(DcrChat &chat, const uint8_t *frame, uint32_t hazard, t
             const char *maxMotion = motionUpper && motionUpper <= (minMotion ? 6u : 5u)
                                         ? dcrName(DcrCode::LongPeriodGroundMotionUpperLimit, motionUpper, nullptr)
                                         : nullptr;
-            if (!appendDcrRange(chat, "震度", minIntensity, maxIntensity) ||
-                !appendDcrRange(chat, "長周期地震動階級", minMotion, maxMotion))
+            if ((minIntensity && !chat.append("震度(下限): %s", minIntensity)) ||
+                (maxIntensity && !chat.append("震度(上限): %s", maxIntensity)) ||
+                (minMotion && !chat.append("長周期地震動階級(下限): %s", minMotion)) ||
+                (maxMotion && !chat.append("長周期地震動階級(上限): %s", maxMotion)))
                 return false;
         }
-        return appendDcrRegions(chat, "対象: ", DcrCode::EewForecastRegion, 80,
+        return appendDcrRegions(chat, "", DcrCode::EewForecastRegion, 80,
                                 [&](unsigned i) { return getBit(frame, 130 + i) ? i + 1 : 0; });
     }
 
-    char event[40] = {};
-    const unsigned eventBit = hazard == 2 ? 80 : 53;
-    if (formatDcrJapaneseEventTime(frame, eventBit, issued, event, sizeof(event)) && !chat.append("発生: %s", event))
-        return false;
     if (cancelled)
         return true;
 
     if (hazard == 3) {
+        bool firstIntensity = true;
         for (unsigned intensity = 7; intensity; --intensity) {
             char label[32];
-            std::snprintf(label, sizeof(label), "震度%s: ", dcrName(DcrCode::SeismicIntensity, intensity, "不明"));
-            if (!appendDcrRegions(chat, label, DcrCode::Prefecture, 16, [&](unsigned i) {
+            std::snprintf(label, sizeof(label), "震度: %s", dcrName(DcrCode::SeismicIntensity, intensity, "不明"));
+            bool hasRegion = false;
+            for (unsigned i = 0; i < 16; ++i) {
+                const unsigned bit = 69 + i * 9;
+                hasRegion |= getBits(frame, bit, 3) == intensity && getBits(frame, bit + 3, 6);
+            }
+            if (!hasRegion)
+                continue;
+            if ((!firstIntensity && !chat.paragraphBreak()) || !chat.append("%s", label) ||
+                !appendDcrRegions(chat, "", DcrCode::Prefecture, 16, [&](unsigned i) {
                     const unsigned bit = 69 + i * 9;
                     return getBits(frame, bit, 3) == intensity ? getBits(frame, bit + 3, 6) : 0;
                 }))
                 return false;
+            firstIntensity = false;
         }
         return true;
     }
@@ -1772,16 +1787,16 @@ bool appendDcrEarthquake(DcrChat &chat, const uint8_t *frame, uint32_t hazard, t
     const uint32_t epicenterCode = getBits(frame, 112, 10);
     const char *epicenter = epicenterCode ? dcrName(DcrCode::EpicenterAndHypocenter, epicenterCode, nullptr) : nullptr;
     char coordinates[48];
-    if (!epicenter && getBits64(frame, 122, 41) && formatDcrCoordinates(frame, 122, coordinates, sizeof(coordinates)))
-        epicenter = coordinates;
+    const bool hasCoordinates = getBits64(frame, 122, 41) && formatDcrCoordinates(frame, 122, coordinates, sizeof(coordinates));
     char magnitudeBuffer[24];
     char depthBuffer[24];
     const char *magnitude =
         QzssDcrCodeTables::lookup(DcrCode::HypocenterMagnitude, getBits(frame, 105, 7), magnitudeBuffer, sizeof(magnitudeBuffer));
     const char *depth =
         QzssDcrCodeTables::lookup(DcrCode::DepthOfHypocenter, getBits(frame, 96, 9), depthBuffer, sizeof(depthBuffer));
-    return (!epicenter || chat.append("震央: %s", epicenter)) && (!depth || chat.append("深さ: %s", depth)) &&
-           (!magnitude || chat.append("M: %s", magnitude)) && appendDcrComments(chat, frame, false);
+    return (!epicenter || chat.append("震央地名: %s", epicenter)) &&
+           (!hasCoordinates || chat.append("緯度・経度: %s", coordinates)) && (!depth || chat.append("深さ: %s", depth)) &&
+           (!magnitude || chat.append("マグニチュード: %s", magnitude));
 }
 
 const char *dcrTsunamiWarning(uint32_t code)
@@ -1793,41 +1808,29 @@ const char *dcrTsunamiWarning(uint32_t code)
     return dcrName(DcrCode::TsunamiWarningCode, code, "津波情報（警報種別不明）");
 }
 
-uint32_t dcrSingleTsunamiRegion(const uint8_t *frame)
-{
-    const uint32_t region = getBits(frame, 100, 10);
-    for (unsigned i = 1; i < 5; ++i) {
-        if (getBits(frame, 100 + i * 26, 10))
-            return 0;
-    }
-    return region;
-}
-
-bool appendDcrTsunami(DcrChat &chat, const uint8_t *frame, uint32_t hazard, time_t issued, bool cancelled, bool regionInTitle)
+bool appendDcrTsunami(DcrChat &chat, const uint8_t *frame, uint32_t hazard, time_t issued, bool cancelled)
 {
     const bool domestic = hazard == 5;
     const uint32_t warning = getBits(frame, 80, 4);
     const bool warningEnded = cancelled || (domestic && (warning == 1 || warning == 2));
-    if (!cancelled && domestic && !appendDcrComments(chat, frame, warningEnded))
-        return false;
-    if (!domestic && !chat.append("内容: %s",
+    if (!domestic && !chat.append("津波発生の可能性: %s",
                                   dcrName(DcrCode::TsunamigenicPotential, getBits(frame, 53, 3), "津波発生の可能性不明")))
         return false;
 
     const unsigned heightWidth = domestic ? 4 : 9;
     const unsigned regionWidth = domestic ? 10 : 7;
+    bool firstForecast = true;
     for (unsigned i = 0; i < 5; ++i) {
         const unsigned bit = domestic ? 84 + i * 26 : 56 + i * 28;
         const uint32_t region = getBits(frame, bit + 12 + heightWidth, regionWidth);
         if (!region)
             continue;
-        const char *name =
-            regionInTitle ? ""
-                          : dcrName(domestic ? DcrCode::TsunamiForecastRegion : DcrCode::CoastalRegion, region, "対象地域不明");
+        const char *name = dcrName(domestic ? DcrCode::TsunamiForecastRegion : DcrCode::CoastalRegion, region, "対象地域不明");
+        if (!firstForecast && !chat.paragraphBreak())
+            return false;
+        firstForecast = false;
         if (warningEnded) {
-            if (!*name)
-                continue;
-            if (!chat.append("対象: %s", name))
+            if (!chat.append("%s", name))
                 return false;
             continue;
         }
@@ -1842,15 +1845,12 @@ bool appendDcrTsunami(DcrChat &chat, const uint8_t *frame, uint32_t hazard, time
             char time[28];
             const time_t arrivalEpoch =
                 issued + offset * SEC_PER_DAY + hour * SEC_PER_HOUR + minute * SEC_PER_MIN - (issued % SEC_PER_DAY);
-            const struct tm *arrivalLocalValue = localtime(&arrivalEpoch);
-            struct tm arrivalLocal = {};
-            if (arrivalLocalValue)
-                arrivalLocal = *arrivalLocalValue;
-            const struct tm *issuedLocal = localtime(&issued);
-            const bool sameDay = arrivalLocalValue && issuedLocal && arrivalLocal.tm_year == issuedLocal->tm_year &&
-                                 arrivalLocal.tm_yday == issuedLocal->tm_yday;
-            if (!issued || !formatDcrLocalTime(arrivalEpoch, time, sizeof(time), sameDay ? "%H:%M" : "%m月%d日 %H:%M"))
-                std::snprintf(time, sizeof(time), "%s%02u:%02u UTC", offset ? "翌日 " : "当日 ", hour, minute);
+            const struct tm *arrivalLocal = issued ? localtime(&arrivalEpoch) : nullptr;
+            if (arrivalLocal)
+                std::snprintf(time, sizeof(time), "%u日%u時%u分", static_cast<unsigned>(arrivalLocal->tm_mday),
+                              static_cast<unsigned>(arrivalLocal->tm_hour), static_cast<unsigned>(arrivalLocal->tm_min));
+            else
+                std::snprintf(time, sizeof(time), "%s%u時%u分", offset ? "翌日" : "当日", hour, minute);
             std::snprintf(arrival, sizeof(arrival), "%s到達予想", time);
         }
 
@@ -1861,8 +1861,8 @@ bool appendDcrTsunami(DcrChat &chat, const uint8_t *frame, uint32_t hazard, time
             height = nullptr;
         else if (!domestic && heightCode == 508)
             height = "10m超";
-        if (!chat.append("対象: %s%s%s%s%s", name, *name && *arrival ? " " : "", arrival,
-                         height ? (*name || *arrival ? "／高さ" : "高さ") : "", height ? height : ""))
+        if ((*arrival && !chat.append("津波到達予想時刻: %s", arrival)) ||
+            (height && !chat.append("津波の高さ: %s", height)) || !chat.append("%s", name))
             return false;
     }
     return true;
@@ -1926,6 +1926,10 @@ bool appendDcrNankai(DcrChat &chat, const uint8_t *frame, bool training)
 
 bool appendDcrVolcano(DcrChat &chat, const uint8_t *frame, time_t issued, bool cancelled)
 {
+    const unsigned volcanoCode = getBits(frame, 76, 12);
+    const unsigned warningCode = getBits(frame, 69, 7);
+    if (!cancelled && !chat.append("火山名: %s", dcrName(DcrCode::VolcanoName, volcanoCode, "火山名不明")))
+        return false;
     const uint32_t ambiguity = getBits(frame, 50, 3);
     if (!cancelled && ambiguity <= 5) {
         char event[48] = {};
@@ -1945,48 +1949,51 @@ bool appendDcrVolcano(DcrChat &chat, const uint8_t *frame, time_t issued, bool c
                     std::snprintf(event, sizeof(event), "%u日 %u時 UTC", day, hour);
             }
         }
-        if (*event && !chat.append("発生: %s%s", event, ambiguity ? "ごろ" : ""))
+        if (*event && !chat.append("日時: %s%s", event, ambiguity ? "ごろ" : ""))
             return false;
     }
-    return appendDcrRegions(chat, "対象: ", DcrCode::LocalGovernment, 5,
+    if (!cancelled && !chat.append("現象: %s", dcrName(DcrCode::VolcanicWarningCode, warningCode, "警報種別不明")))
+        return false;
+    bool hasRegion = false;
+    for (unsigned i = 0; i < 5; ++i)
+        hasRegion |= getBits(frame, 88 + i * 23, 23) != 0;
+    if (hasRegion && !chat.paragraphBreak())
+        return false;
+    return appendDcrRegions(chat, "", DcrCode::LocalGovernment, 5,
                             [&](unsigned i) { return getBits(frame, 88 + i * 23, 23); });
 }
 
 bool appendDcrAshFall(DcrChat &chat, const uint8_t *frame, time_t issued, bool cancelled)
 {
     char event[40];
-    const time_t activity = dcrEventTime(frame, 53, issued, event, sizeof(event));
+    dcrEventTime(frame, 53, issued, event, sizeof(event));
+    if (!cancelled &&
+        (!chat.append("%s", dcrName(DcrCode::AshFallWarningType, getBits(frame, 69, 2), "種別不明")) ||
+         !chat.append("火山名: %s", dcrName(DcrCode::VolcanoName, getBits(frame, 71, 12), "火山名不明")) ||
+         (*event && !chat.append("日時: %s", event))))
+        return false;
+    bool firstForecast = true;
     for (unsigned i = 0; i < 4; ++i) {
         const unsigned bit = 83 + i * 29;
         const uint32_t region = getBits(frame, bit + 6, 23);
         if (!region)
             continue;
         const char *name = dcrName(DcrCode::LocalGovernment, region, "対象地域不明");
+        if ((!firstForecast || !cancelled) && !chat.paragraphBreak())
+            return false;
+        firstForecast = false;
         if (cancelled) {
             if (!chat.append("%s", name))
                 return false;
             continue;
         }
         const unsigned hours = getBits(frame, bit, 3);
-        char time[40] = {};
-        if (hours >= 1 && hours <= 6) {
-            char local[24];
-            if (activity) {
-                const time_t forecast = activity + hours * SEC_PER_HOUR;
-                if (formatDcrLocalTime(forecast, local, sizeof(local))) {
-                    std::snprintf(time, sizeof(time), "%sごろ", local);
-                } else {
-                    const struct tm *utc = gmtime(&forecast);
-                    if (utc && strftime(local, sizeof(local), "%m/%d %H:%M", utc))
-                        std::snprintf(time, sizeof(time), "%s UTCごろ", local);
-                }
-            }
-            if (!*time)
-                std::snprintf(time, sizeof(time), "火山活動から%u時間後", hours);
-        }
-        if (!chat.append("対象: %s %s%s%s", name,
-                         dcrName(DcrCode::AshFallWarningCode, getBits(frame, bit + 3, 3), "降灰内容不明"), *time ? "／" : "",
-                         time))
+        char expectedTime[24] = {};
+        const char *expectedTimeText = QzssDcrCodeTables::lookup(DcrCode::ExpectedAshFallTime, hours, expectedTime,
+                                                                 sizeof(expectedTime));
+        if ((expectedTimeText && !chat.append("基点時刻からの時間: %s", expectedTimeText)) ||
+            !chat.append("現象: %s", dcrName(DcrCode::AshFallWarningCode, getBits(frame, bit + 3, 3), "降灰内容不明")) ||
+            !chat.append("%s", name))
             return false;
     }
     return true;
@@ -2013,21 +2020,28 @@ constexpr DcrRegionalWarnings DCR_MARINE{53, 5, 14, 8, DcrCode::MarineWarningCod
 
 bool appendDcrRegionalWarnings(DcrChat &chat, const uint8_t *frame, const DcrRegionalWarnings &layout, const char *state)
 {
-    uint32_t seen = 0;
+    bool first = true;
     for (unsigned i = 0; i < layout.count; ++i) {
         const uint32_t code = layout.warning(frame, i);
-        const uint32_t mask = uint32_t{1} << code;
-        if (!layout.region(frame, i) || (seen & mask))
+        const uint64_t region = layout.region(frame, i);
+        if (!region)
             continue;
-        if (seen && !chat.appendText("/", false, '\0'))
+        if (!first && !chat.paragraphBreak())
             return false;
-        seen |= mask;
-        char label[96];
-        std::snprintf(label, sizeof(label), "警報: %s%s%s%s 対象: ", dcrName(layout.warningTable, code, "警報種別不明"),
-                      *state ? "（" : "", state, *state ? "）" : "");
-        if (!appendDcrRegions(chat, label, layout.regionTable, layout.count,
-                              [&](unsigned j) { return layout.warning(frame, j) == code ? layout.region(frame, j) : 0; }))
+        const char *warning = dcrName(layout.warningTable, code, "警報種別不明");
+        if (layout.warningTable == DcrCode::WeatherRelatedDisasterSubCategory) {
+            if (!chat.append("警報等情報要素: %s%s%s%s", warning, *state ? "(" : "", state,
+                             *state ? ")" : ""))
+                return false;
+        } else if (layout.warningTable == DcrCode::FloodWarningLevel) {
+            if (!chat.append("警報レベル: %s", warning))
+                return false;
+        } else if (!chat.append("警報等情報要素: %s", warning)) {
             return false;
+        }
+        if (!chat.append("%s", dcrName(layout.regionTable, region, "地域名不明")))
+            return false;
+        first = false;
     }
     return true;
 }
@@ -2037,7 +2051,8 @@ bool appendDcrTyphoon(DcrChat &chat, const uint8_t *frame, time_t issued)
     char event[40];
     dcrEventTime(frame, 53, issued, event, sizeof(event));
     const char *type = dcrName(DcrCode::TyphoonReferenceTimeType, getBits(frame, 69, 3), "基点");
-    if (*event && !chat.append("時刻: %s %s", type, event))
+    if (!chat.append("台風番号: %s", dcrName(DcrCode::TyphoonNumber, getBits(frame, 87, 7), "台風番号不明")) ||
+        (*event && !chat.append("基点時刻: %s", event)) || !chat.append("基点時刻分類: %s", type))
         return false;
 
     const uint32_t scaleCode = getBits(frame, 94, 4);
@@ -2047,12 +2062,59 @@ bool appendDcrTyphoon(DcrChat &chat, const uint8_t *frame, time_t issued)
     const unsigned wind = getBits(frame, 154, 7);
     char windText[32] = {};
     if (wind >= 15 && wind <= 105)
-        std::snprintf(windText, sizeof(windText), "最大風速%u m/s", wind);
-    if (!chat.append("状況: %s%s%s%s%s", scale, *scale && *intensity ? "・" : "", intensity,
-                     (*scale || *intensity) && *windText ? "／" : "", windText))
+        std::snprintf(windText, sizeof(windText), "%u m/s", wind);
+    if (!chat.append("大きさ: %s", scale) || !chat.append("強さ: %s", intensity) ||
+        (*windText && !chat.append("最大風速: %s", windText)))
         return false;
     char coordinates[48];
-    return !formatDcrCoordinates(frame, 102, coordinates, sizeof(coordinates)) || chat.append("中心: %s", coordinates);
+    return !formatDcrCoordinates(frame, 102, coordinates, sizeof(coordinates)) ||
+           chat.append("緯度・経度: %s", coordinates);
+}
+
+bool appendDcrIntro(DcrChat &chat, const uint8_t *frame, uint32_t hazard, time_t issued, bool cancelled)
+{
+    char event[40] = {};
+    switch (hazard) {
+    case 1:
+        return chat.append("緊急地震速報") && appendDcrComments(chat, frame, false);
+    case 2:
+        if (formatDcrJapaneseEventTime(frame, 80, issued, event, sizeof(event))) {
+            if (!chat.append("%sころ、地震がありました。", event))
+                return false;
+        } else if (!chat.append("地震がありました。")) {
+            return false;
+        }
+        return appendDcrComments(chat, frame, false);
+    case 3:
+        if (formatDcrJapaneseEventTime(frame, 53, issued, event, sizeof(event)))
+            return chat.append("%sころ、地震による強い揺れを感じました。", event);
+        return chat.append("地震による強い揺れを感じました。");
+    case 4:
+        return chat.append("南海トラフ地震に関連する情報が発表されました。");
+    case 5: {
+        if (!chat.append("%sを発表しました。", dcrTsunamiWarning(getBits(frame, 80, 4))))
+            return false;
+        const uint32_t warning = getBits(frame, 80, 4);
+        const bool warningEnded = cancelled || warning == 1 || warning == 2;
+        return warningEnded || appendDcrComments(chat, frame, false);
+    }
+    case 6:
+        return chat.append("津波発生の可能性についての情報が発表されました。");
+    case 8:
+        return chat.append("火山に関連する情報をお知らせします。");
+    case 9:
+        return chat.append("降灰に関連する情報をお知らせします。");
+    case 10:
+        return chat.append("気象に関連する情報をお知らせします。");
+    case 11:
+        return chat.append("河川の氾濫に関連する情報をお知らせします。");
+    case 12:
+        return chat.append("台風解析・予報情報が発表されました。");
+    case 14:
+        return chat.append("海上警報が発表されました。");
+    default:
+        return chat.append("防災気象情報が発表されました。");
+    }
 }
 
 bool formatDcrMessage(const uint8_t *frame, DecodedQzssMessages &messages)
@@ -2061,57 +2123,18 @@ bool formatDcrMessage(const uint8_t *frame, DecodedQzssMessages &messages)
     const uint32_t info = getBits(frame, 41, 2);
     const uint32_t classification = getBits(frame, 14, 3);
     const bool training = classification == 7;
-    const char *kind = dcrInformationTypeText(hazard, info);
-    const bool cancelled = std::strcmp(kind, "取消") == 0;
+    const bool cancelled = info == 2;
     const char *category = dcrHazardText(hazard);
-    const char *name = category;
     const DcrRegionalWarnings *regional = nullptr;
-    bool regionInTitle = false;
-    char subject[96];
     switch (hazard) {
-    case 4:
-        std::snprintf(subject, sizeof(subject), "南海トラフ地震臨時情報（%s）", dcrNankaiStatus(getBits(frame, 53, 4)));
-        name = subject;
-        break;
-    case 5: {
-        if (!cancelled)
-            name = dcrTsunamiWarning(getBits(frame, 80, 4));
-        const char *region = dcrName(DcrCode::TsunamiForecastRegion, dcrSingleTsunamiRegion(frame), nullptr);
-        if (region) {
-            std::snprintf(subject, sizeof(subject), "%s %s", name, region);
-            name = subject;
-            regionInTitle = true;
-        }
-        break;
-    }
-    case 8: {
-        const unsigned warningCode = getBits(frame, 69, 7);
-        std::snprintf(subject, sizeof(subject), "%s %s%s", dcrName(DcrCode::VolcanoName, getBits(frame, 76, 12), "火山情報"),
-                      warningCode >= 11 && warningCode <= 15 ? "噴火警戒" : "",
-                      dcrName(DcrCode::VolcanicWarningCode, warningCode, "警報種別不明"));
-        name = subject;
-        break;
-    }
-    case 9:
-        std::snprintf(subject, sizeof(subject), "%s 降灰予報（%s）",
-                      dcrName(DcrCode::VolcanoName, getBits(frame, 71, 12), "火山名不明"),
-                      dcrName(DcrCode::AshFallWarningType, getBits(frame, 69, 2), "種別不明"));
-        name = subject;
-        break;
     case 10:
         regional = &DCR_WEATHER;
         break;
     case 11:
         regional = &DCR_FLOOD;
         break;
-    case 12: {
-        const unsigned number = getBits(frame, 87, 7);
-        if (number >= 1 && number <= 99) {
-            std::snprintf(subject, sizeof(subject), "台風%u号", number);
-            name = subject;
-        }
+    case 12:
         break;
-    }
     case DCR_MARINE_HAZARD:
         regional = &DCR_MARINE;
         break;
@@ -2119,10 +2142,9 @@ bool formatDcrMessage(const uint8_t *frame, DecodedQzssMessages &messages)
         break;
     }
 
-    const bool weather = !cancelled && hazard == 10;
+    const bool weather = hazard == 10;
     const unsigned weatherState = getBits(frame, 53, 3);
-    const bool weatherCleared = weather && weatherState == 2;
-    const char *warningState = weather && weatherState != 1 && !weatherCleared ? "状態不明" : "";
+    const char *warningState = weather ? dcrName(DcrCode::WeatherWarningState, weatherState, "状態不明") : "";
 
     const unsigned month = getBits(frame, 21, 4);
     const unsigned day = getBits(frame, 25, 5);
@@ -2133,31 +2155,40 @@ bool formatDcrMessage(const uint8_t *frame, DecodedQzssMessages &messages)
     if (month >= 1 && month <= 12 && day >= 1 && day <= 31 && hour <= 23 && minute <= 59)
         findDcrReportEpoch(month, day, hour, minute, issued);
 
-    DcrChat chat(messages, "災危通報（DCR）");
-    const char *displayKind = weatherCleared ? "解除" : kind;
-    if (!chat.append("情報: %s（%s%s）", name, displayKind, training ? "・訓練/試験" : ""))
+    char classificationFallback[48];
+    const char *classificationText = dcrReportClassificationText(classification, classificationFallback,
+                                                                  sizeof(classificationFallback));
+    char header[160];
+    std::snprintf(header, sizeof(header), "防災気象情報(%s)(%s)(%s)", category,
+                  dcrInformationTypeText(hazard, info), classificationText);
+    DcrChat chat(messages, header);
+    if ((training && !chat.append("*** これは訓練です ***")) ||
+        (!training && cancelled && !chat.append("*** 取り消しされました ***")) ||
+        !appendDcrIntro(chat, frame, hazard, issued, cancelled))
         return false;
     if (issued) {
         if (!formatDcrJapaneseTime(issued, issuedText, sizeof(issuedText)))
             std::snprintf(issuedText, sizeof(issuedText), "不明");
     } else if (month >= 1 && month <= 12 && day >= 1 && day <= 31 && hour <= 23 && minute <= 59) {
-        std::snprintf(issuedText, sizeof(issuedText), "%u月%u日 %02u:%02u", month, day, hour, minute);
+        std::snprintf(issuedText, sizeof(issuedText), "%u月%u日%u時%u分", month, day, hour, minute);
     }
-    if (!chat.append("発表: %s", issuedText) || (hazard == 1 && !cancelled && !appendDcrComments(chat, frame, false)))
+    if (!chat.paragraphBreak() || !chat.append("発表時刻: %s", issuedText) || !chat.paragraphBreak())
         return false;
     bool ok = true;
     switch (hazard) {
     case 1:
     case 2:
     case 3:
-        ok = appendDcrEarthquake(chat, frame, hazard, issued, cancelled);
+        ok = appendDcrEarthquake(chat, frame, hazard, cancelled);
         break;
     case 4:
+        if (!cancelled && !chat.append("地震関連情報: %s", dcrNankaiStatus(getBits(frame, 53, 4))))
+            return false;
         ok = cancelled || appendDcrNankai(chat, frame, training);
         break;
     case 5:
     case 6:
-        ok = appendDcrTsunami(chat, frame, hazard, issued, cancelled, regionInTitle);
+        ok = appendDcrTsunami(chat, frame, hazard, issued, cancelled);
         break;
     case 8:
         ok = appendDcrVolcano(chat, frame, issued, cancelled);
