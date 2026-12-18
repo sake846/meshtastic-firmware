@@ -950,7 +950,7 @@ const char *dcrReportClassificationText(uint32_t classification, char *fallback,
     case 3:
         return "通常";
     case 7:
-        return "訓練/試験";
+        return "訓練";
     default:
         std::snprintf(fallback, capacity, "通報区分(コード番号：%u)", static_cast<unsigned>(classification));
         return fallback;
@@ -1723,21 +1723,30 @@ const char *dcrName(DcrCode table, uint64_t code, const char *fallback)
     return name ? name : fallback;
 }
 
-bool appendDcrNotifications(DcrChat &chat, const uint8_t *frame, bool tsunamiCleared = false)
+const char *dcrComment(uint32_t code, char *unknownBuffer, size_t unknownBufferSize);
+
+bool appendDcrNotifications(DcrChat &chat, const uint8_t *frame, bool tsunamiCleared = false,
+                            uint32_t tsunamiWarning = 0)
 {
     std::vector<std::string> seen;
-    char fallback[32];
+    char commentBuffer[128];
     for (unsigned i = 0; i < 3; ++i) {
         const uint32_t code = getBits(frame, 53 + i * 9, 9);
         if (!code || (tsunamiCleared && code != 103))
             continue;
-        std::snprintf(fallback, sizeof(fallback), "コード %u", static_cast<unsigned>(code));
-        const char *text = dcrName(DcrCode::NotificationOnDisasterPrevention, code, fallback);
+        const char *text = dcrComment(code, commentBuffer, sizeof(commentBuffer));
         if (std::find(seen.begin(), seen.end(), text) != seen.end())
             continue;
         seen.emplace_back(text);
-        if (!chat.appendInstruction(text))
+        if (tsunamiWarning && code >= 121 && code <= 124) {
+            const char *tag = code <= 122 ? "[津波警報]\n" : code == 123 ? "[津波注意報]\n" : "[津波予報]\n";
+            std::string taggedText(tag);
+            taggedText.append(text);
+            if (!chat.appendInstruction(taggedText))
+                return false;
+        } else if (!chat.appendInstruction(text)) {
             return false;
+        }
     }
     return true;
 }
@@ -1773,6 +1782,8 @@ bool appendDcrRegions(DcrChat &chat, const char *prefix, DcrCode table, unsigned
 const char *dcrComment(uint32_t code, char *unknownBuffer, size_t unknownBufferSize)
 {
     switch (code) {
+    case 101:
+        return "今後、若干の海面変動のおそれ。";
     case 102:
         return "若干の海面変動あり。被害のおそれなし。";
     case 103:
@@ -1800,8 +1811,9 @@ const char *dcrComment(uint32_t code, char *unknownBuffer, size_t unknownBufferS
     case 115:
         return "沖合で津波観測。沿岸ではさらに高い津波のおそれ。";
     case 121:
+        return "甚大な被害が発生。直ちに避難、解除まで離れない。津波は繰り返し襲来。";
     case 122:
-        return "沿岸・川沿いは直ちに高台などへ。解除まで戻らない。";
+        return "被害が発生。直ちに高台等へ避難、解除まで離れない。津波は繰り返し襲来。";
     case 123:
         return "海中・海岸は危険。海から上がり、解除まで近づかない。";
     case 124:
@@ -2140,10 +2152,7 @@ bool appendDcrTsunami(DcrChat &chat, const uint8_t *frame, uint32_t hazard, time
     }
 
     if (domestic) {
-        const char *warningName = dcrName(DcrCode::TsunamiWarningCode, warning, "");
-        if (warningName[0] && !chat.append("%s", warningName))
-            return false;
-        if (!appendDcrNotifications(chat, frame, cleared))
+        if (!appendDcrNotifications(chat, frame, cleared, warning))
             return false;
         if (!regions.empty()) {
             std::string targets;
@@ -2296,8 +2305,6 @@ bool appendDcrAshFall(DcrChat &chat, const uint8_t *frame, time_t issued, bool c
         std::string region;
     };
     std::vector<Forecast> forecasts;
-    if (!chat.append("%s", dcrName(DcrCode::AshFallWarningType, getBits(frame, 69, 2), "種別不明")))
-        return false;
     for (unsigned i = 0; i < 4; ++i) {
         const unsigned bit = 83 + i * 29;
         const uint32_t region = getBits(frame, bit + 6, 23);
@@ -2351,6 +2358,67 @@ constexpr DcrRegionalWarnings DCR_FLOOD{53, 4, 40, 3, DcrCode::FloodWarningLevel
 constexpr unsigned DCR_MARINE_HAZARD = 14;
 constexpr DcrRegionalWarnings DCR_MARINE{53, 5, 14, 8, DcrCode::MarineWarningCode, DcrCode::MarineForecastRegion};
 
+bool dcrRegionalWarningsCleared(const uint8_t *frame, const DcrRegionalWarnings &layout, uint32_t clearCode)
+{
+    bool anyWarning = false;
+    for (unsigned i = 0; i < layout.count; ++i) {
+        if (!layout.region(frame, i))
+            continue;
+        anyWarning = true;
+        if (layout.warning(frame, i) != clearCode)
+            return false;
+    }
+    return anyWarning;
+}
+
+const char *dcrWeatherEmoji(uint32_t code)
+{
+    switch (code) {
+    case 1:
+    case 4:
+        return "⛄";
+    case 2:
+    case 7:
+    case 21:
+        return "🌧";
+    case 3:
+        return "💨";
+    case 5:
+    case 6:
+        return "🌊";
+    case 22:
+        return "🌪";
+    case 23:
+        return "🏔";
+    case 31:
+    default:
+        return "🚨";
+    }
+}
+
+const char *dcrMarineEmoji(uint32_t code)
+{
+    switch (code) {
+    case 0:
+        return "☀";
+    case 10:
+        return "⛄";
+    case 11:
+        return "🌫";
+    case 12:
+        return "🌊";
+    case 20:
+    case 21:
+    case 22:
+        return "💨";
+    case 23:
+        return "🌀";
+    case 31:
+    default:
+        return "🚨";
+    }
+}
+
 bool appendDcrRegionalWarnings(DcrChat &chat, const uint8_t *frame, const DcrRegionalWarnings &layout,
                                uint32_t weatherState)
 {
@@ -2379,27 +2447,30 @@ bool appendDcrRegionalWarnings(DcrChat &chat, const uint8_t *frame, const DcrReg
     for (const auto &group : groups) {
         std::string heading;
         if (layout.warningTable == DcrCode::WeatherRelatedDisasterSubCategory) {
-            const char *emoji = (group.code == 1 || group.code == 3) ? "💨" : group.code == 22 ? "🌪" :
-                                (group.code == 5 || group.code == 6) ? "🌊" : "🌧";
-            heading = emoji;
-            if (weatherState == 2)
-                heading.append(" 解除 ");
-            else
+            if (weatherState == 2) {
+                heading = "☀ 警報解除 ";
+            } else {
+                heading = dcrWeatherEmoji(group.code);
                 heading.push_back(' ');
+            }
             heading.append(group.name);
         } else if (layout.warningTable == DcrCode::FloodWarningLevel) {
-            heading = group.code == 1 ? "🌊 解除対象" : "🌊 " + group.name;
+            if (group.code == 1) {
+                heading = "☀ 警報解除";
+            } else {
+                heading = group.code >= 2 && group.code <= 4 ? "🌊 " : "🚨 ";
+                heading.append(group.name);
+            }
         } else if (layout.warningTable == DcrCode::MarineWarningCode && group.code == 0) {
-            heading = "🌊 解除海域";
+            heading = "☀ 警報解除";
         } else if (allClear) {
-            heading = "🌊 解除海域";
+            heading = "☀ 警報解除";
         } else {
-            const char *emoji = (group.code >= 20 && group.code <= 23) ? "💨" : "🌊";
-            heading = std::string(emoji) + " " + group.name;
+            heading = std::string(dcrMarineEmoji(group.code)) + " " + group.name;
         }
         std::string text = heading;
         for (const auto &region : group.regions)
-            text.append("\n").append(region);
+            text.append("\n　").append(region);
         if (!chat.appendBlock(text))
             return false;
     }
@@ -2556,18 +2627,11 @@ bool formatDcrMessage(const uint8_t *frame, DecodedQzssMessages &messages)
     }
     const char *informationStatus = dcrChatStatus(hazard, info);
     std::string reportStatus = informationStatus;
-    if (hazard == 14) {
-        bool anyWarning = false;
-        bool allClear = true;
-        for (unsigned i = 0; i < DCR_MARINE.count; ++i) {
-            if (!DCR_MARINE.region(frame, i))
-                continue;
-            anyWarning = true;
-            allClear &= DCR_MARINE.warning(frame, i) == 0;
-        }
-        if (anyWarning && allClear)
-            reportStatus = "解除";
-    }
+    const bool weatherCleared = hazard == 10 && weatherState == 2;
+    const bool floodCleared = hazard == 11 && dcrRegionalWarningsCleared(frame, DCR_FLOOD, 1);
+    const bool marineCleared = hazard == 14 && dcrRegionalWarningsCleared(frame, DCR_MARINE, 0);
+    if (marineCleared)
+        reportStatus = "解除";
     char fallbackTitle[64];
     const char *baseTitle = dcrChatTitle(hazard);
     if (!baseTitle) {
@@ -2575,14 +2639,23 @@ bool formatDcrMessage(const uint8_t *frame, DecodedQzssMessages &messages)
         baseTitle = fallbackTitle;
     }
     std::string title = baseTitle;
-    if (informationStatus[0] && std::strcmp(informationStatus, "発表") != 0) {
-        title.append("（");
-        title.append(informationStatus);
-        title.append("）");
+    if (hazard == 5) {
+        const char *warningName = dcrName(DcrCode::TsunamiWarningCode, getBits(frame, 80, 4), "");
+        if (warningName[0])
+            title.append("（").append(warningName).append("）");
+    } else if (hazard == 9) {
+        const char *warningType = dcrName(DcrCode::AshFallWarningType, getBits(frame, 69, 2), "種別不明");
+        title.append("（").append(warningType).append("）");
+    } else if (weatherCleared || floodCleared || marineCleared || (hazard == 12 && cancelled)) {
+        title.append("（解除）");
     }
     std::string header;
-    if (training)
-        header.append("【訓練】 ");
+    if (classification != 3) {
+        char classificationFallback[48];
+        const char *classificationText =
+            dcrReportClassificationText(classification, classificationFallback, sizeof(classificationFallback));
+        header.append("【").append(classificationText).append("】 ");
+    }
     header.append(issuedText);
     header.append(" 発表\n");
     header.append(title);
@@ -2935,12 +3008,22 @@ const DcxJAlertInstruction *dcxJAlertInstruction(uint32_t code)
     return code >= 128 && code <= 135 ? &instructions[code - 128] : nullptr;
 }
 
-bool appendDcxChatInstruction(DcrChat &chat, bool japan, bool regionalLibrary, uint32_t code, const DcxJAlertInstruction *jAlert)
+bool appendDcxChatInstruction(DcrChat &chat, bool japan, bool jAlert, bool regionalLibrary, uint32_t libraryVersion,
+                              uint32_t code, const DcxJAlertInstruction *jAlertInstruction)
 {
-    (void)jAlert;
     if (!code || code == 126 || code == 136)
         return true;
     if (japan && regionalLibrary) {
+        if (jAlert) {
+            if (libraryVersion == 0 && jAlertInstruction)
+                return chat.appendInstruction(jAlertInstruction->headline) &&
+                       chat.appendInstruction(jAlertInstruction->action);
+            char unsupported[128];
+            std::snprintf(unsupported, sizeof(unsupported),
+                          "行動指示コード %u（国・地域指示表 第%u版）は未対応です。元電文を確認してください。",
+                          static_cast<unsigned>(code), static_cast<unsigned>(libraryVersion + 1));
+            return chat.appendInstruction(unsupported);
+        }
         char text[144];
         formatDcxInstruction(code, text, sizeof(text));
         return chat.appendInstruction(text);
@@ -2977,7 +3060,7 @@ bool appendDcxChatTarget(DcrChat &chat, const uint8_t *frame, bool japan, bool j
                 if (!region)
                     continue;
                 if (!regions.empty())
-                    regions.append("・");
+                    regions.push_back('\n');
                 regions.append(region);
             }
             return regions.empty() || chat.appendTarget(regions);
@@ -3039,6 +3122,7 @@ bool formatDcxChatMessage(const uint8_t *frame, DecodedQzssMessages &messages)
     const uint32_t duration = getBits(frame, 64, 2);
     const uint32_t code = getBits(frame, 70, 10);
     const bool regionalLibrary = getBit(frame, 66);
+    const uint32_t libraryVersion = getBits(frame, 67, 3);
     const bool japan = country == 111;
     const bool jAlert = japan && (provider == 2 || provider == 3);
     const bool local = japan && provider == 4;
@@ -3064,7 +3148,8 @@ bool formatDcxChatMessage(const uint8_t *frame, DecodedQzssMessages &messages)
     DcrChat chat(messages, header, {}, status, hazardText, true);
 
     const bool instructionSupported = japan;
-    if (instructionSupported && !appendDcxChatInstruction(chat, japan, regionalLibrary, code, instruction))
+    if (instructionSupported &&
+        !appendDcxChatInstruction(chat, japan, jAlert, regionalLibrary, libraryVersion, code, instruction))
         return false;
 
     const uint32_t extraArea = getBits64(frame, 163, 49);

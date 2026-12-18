@@ -2004,7 +2004,8 @@ void GPS::down()
 
 #ifdef TRACKER_T1000_E
     if (gnssModel == GNSS_MODEL_AG3335 &&
-        config.position.gps_mode == meshtastic_Config_PositionConfig_GpsMode_ENABLED && !config.position.fixed_position) {
+        config.position.gps_mode == meshtastic_Config_PositionConfig_GpsMode_ENABLED && !config.position.fixed_position &&
+        QzssDcr::isEnabled()) {
         scheduling.informSearching();
         setPowerState(GPS_ACTIVE);
         return;
@@ -2305,7 +2306,7 @@ int32_t GPS::runOnce()
 #ifdef TRACKER_T1000_E
     const bool t1000eQzssReceptionEnabled = gnssModel == GNSS_MODEL_AG3335 &&
                                             config.position.gps_mode == meshtastic_Config_PositionConfig_GpsMode_ENABLED &&
-                                            !config.position.fixed_position;
+                                            !config.position.fixed_position && QzssDcr::isEnabled();
     if (t1000eQzssReceptionEnabled && powerState == GPS_ACTIVE) {
         if (!t1000eQzssSleepLocked) {
             airohaPulseRtcInt();
