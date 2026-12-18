@@ -3846,7 +3846,7 @@ void publishIncoming(const IncomingReport &incoming)
     if (firstDisplay && displayed) {
         wakeScreenForAlert(incoming.channel);
         if (externalNotificationModule)
-            externalNotificationModule->startNotification();
+            externalNotificationModule->startNotification(false);
     }
 }
 
@@ -4033,7 +4033,7 @@ void processL1sFrame(const uint8_t *frame, uint8_t svId)
     if (firstDisplay && displayed) {
         wakeScreenForAlert(channelIndex);
         if (externalNotificationModule)
-            externalNotificationModule->startNotification();
+            externalNotificationModule->startNotification(false);
     }
 
     if (needsForwarding && pendingReports.size() < MAX_PENDING_REPORTS) {
@@ -4307,7 +4307,7 @@ void handleMeshText(const meshtastic_MeshPacket &packet)
             if (firstDisplay) {
                 wakeScreenForAlert(packet.channel);
                 if (externalNotificationModule)
-                    externalNotificationModule->startNotification();
+                    externalNotificationModule->startNotification(false);
             }
         }
         if (!part.hasId && loRa && !pendingReports.empty()) {

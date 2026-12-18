@@ -92,7 +92,7 @@ class ExternalNotificationModule : public SinglePortModule, private concurrency:
     void stopNow();
 
     // Fire the configured message outputs for a non-message event such as a geofence crossing.
-    void startNotification();
+    void startNotification(bool repeat = true);
 
 #if !MESHTASTIC_EXCLUDE_RTTTL
     void handleGetRingtone(const meshtastic_MeshPacket &req, meshtastic_AdminMessage *response);
@@ -113,9 +113,10 @@ class ExternalNotificationModule : public SinglePortModule, private concurrency:
     // Drive the configured buzzer output (I2S, PWM ringtone, or plain GPIO).
     void triggerBuzzerOutput();
     void triggerVibraOutput();
-    void armNagCycle();
+    void armNagCycle(bool allowRepeat = true);
 
     bool isNagging = false;
+    bool repeatNagging = false;
 
     bool isSilenced = false;
     bool buzzerShouldAlert = false;
