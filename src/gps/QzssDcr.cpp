@@ -3532,7 +3532,21 @@ bool saveRecentCache()
 #endif
 }
 
-bool publishChat(std::string_view text, NodeNum sender, uint8_t channel, bool loRa, PacketId id = 0)
+// iOS sorts equal receive times by packet ID, so keep split report parts ordered by their display time.
+uint32_t latestDisplayRxTime()
+{
+    const uint32_t epochTime = getValidTime(RTCQualityFromNet);
+    return epochTime ? epochTime : Time::getUptimeSecs();
+}
+
+uint32_t orderedPartRxTime(uint32_t latestTime, size_t partIndex, size_t partCount)
+{
+    latestTime = std::max(latestTime, static_cast<uint32_t>(partCount));
+    return latestTime - static_cast<uint32_t>(partCount - partIndex - 1);
+}
+
+bool publishChat(std::string_view text, NodeNum sender, uint8_t channel, bool loRa, PacketId id = 0,
+                 uint32_t rxTime = 0)
 {
     auto *packet = router->allocForSending();
     if (!packet)
@@ -3541,6 +3555,8 @@ bool publishChat(std::string_view text, NodeNum sender, uint8_t channel, bool lo
     packet->channel = channel;
     if (id)
         packet->id = id;
+    if (rxTime)
+        packet->rx_time = rxTime;
     packet->transport_mechanism = loRa ? meshtastic_MeshPacket_TransportMechanism_TRANSPORT_LORA
                                        : meshtastic_MeshPacket_TransportMechanism_TRANSPORT_INTERNAL;
     packet->decoded.portnum = meshtastic_PortNum_TEXT_MESSAGE_APP;
@@ -3631,11 +3647,13 @@ void publishIncoming(const IncomingReport &incoming)
     }
     const bool firstDisplay = !report || report->displayedParts == 0;
     bool displayed = false;
+    const uint32_t latestRxTime = latestDisplayRxTime();
     for (uint8_t i = 0; i < incoming.total; ++i) {
         const auto mask = partBit(i + 1);
         const auto &part = incoming.parts[i];
         if ((!report || !(report->displayedParts & mask)) &&
-            publishChat(part.text, incoming.sender, incoming.channel, incoming.loRa, part.packetId)) {
+            publishChat(part.text, incoming.sender, incoming.channel, incoming.loRa, part.packetId,
+                        orderedPartRxTime(latestRxTime, i, incoming.total))) {
             if (report)
                 report->displayedParts |= mask;
             displayed = true;
@@ -3815,12 +3833,13 @@ void processL1sFrame(const uint8_t *frame, uint8_t svId)
 
     const bool firstDisplay = report.displayedParts == 0;
     bool displayed = false;
+    const uint32_t latestRxTime = latestDisplayRxTime();
 
     for (uint8_t i = 0; i < messages.count; ++i) {
         const auto mask = partBit(i + 1);
         if (!report.displayComplete && !(report.displayedParts & mask) &&
             publishChat({messages.text[i], messages.length[i]}, qzssNodeRegistered ? MICHIBIKI_NODE_NUM : nodeDB->getNodeNum(),
-                        channelIndex, false)) {
+                        channelIndex, false, 0, orderedPartRxTime(latestRxTime, i, messages.count))) {
             report.displayedParts |= mask;
             displayed = true;
         }
