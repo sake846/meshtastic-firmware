@@ -409,6 +409,9 @@ lv_obj_t *qzssSettingsLabel = nullptr;
 lv_group_t *qzssGroup = nullptr;
 std::vector<std::pair<lv_indev_t *, lv_group_t *>> qzssPreviousGroups;
 bool qzssClosing = false;
+bool qzssPendingReceptionEnabled = false;
+bool qzssPendingForwardingEnabled = false;
+bool qzssPendingWakeOnMessageEnabled = false;
 #if defined(T_DECK) || defined(T_LORA_PAGER)
 lv_obj_t *qzssRescanButton = nullptr;
 lv_obj_t *qzssRescanButtonLabel = nullptr;
@@ -542,6 +545,19 @@ void updateQzssSettingsLabel()
                           QzssDcr::isForwardingEnabled() ? "On" : "Off");
 }
 
+void addQzssActionButtonStyle(lv_obj_t *button)
+{
+#if defined(T_LORA_PAGER)
+    lv_obj_set_style_bg_color(button, lv_color_hex(0x216ad8), LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_shadow_width(button, 0, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_radius(button, 7, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_clip_corner(button, true, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_add_flag(button, LV_OBJ_FLAG_EVENT_BUBBLE);
+#else
+    add_style_settings_button_style(button);
+#endif
+}
+
 #if defined(T_DECK) || defined(T_LORA_PAGER)
 void closeRescanPopup()
 {
@@ -583,7 +599,7 @@ void addRescanPopupButton(const char *text)
 
     rescanPopupDone = lv_button_create(rescanPopupPanel ? rescanPopupPanel : rescanPopup);
     lv_obj_remove_flag(rescanPopupDone, LV_OBJ_FLAG_SCROLLABLE);
-    add_style_settings_button_style(rescanPopupDone);
+    addQzssActionButtonStyle(rescanPopupDone);
     lv_obj_set_size(rescanPopupDone, 88, 28);
     lv_obj_align(rescanPopupDone, LV_ALIGN_BOTTOM_MID, 0, rescanPopupPanel ? 0 : -8);
     auto *label = lv_label_create(rescanPopupDone);
@@ -680,7 +696,7 @@ void updateRescanButton()
     else
         lv_obj_clear_state(qzssRescanButton, LV_STATE_DISABLED);
     if (qzssRescanButtonLabel)
-        lv_label_set_text(qzssRescanButtonLabel, rescanInProgress ? "Searching M10..." : "Reset M10");
+        lv_label_set_text(qzssRescanButtonLabel, "Go");
 }
 
 void updateRescanStatus()
@@ -741,7 +757,7 @@ void showM10ResetConfirmation()
     lv_obj_t *buttonParent = rescanPopupPanel ? rescanPopupPanel : rescanPopup;
     rescanPopupConfirm = lv_button_create(buttonParent);
     lv_obj_remove_flag(rescanPopupConfirm, LV_OBJ_FLAG_SCROLLABLE);
-    add_style_settings_button_style(rescanPopupConfirm);
+    addQzssActionButtonStyle(rescanPopupConfirm);
     lv_obj_set_size(rescanPopupConfirm, 84, 28);
     lv_obj_align(rescanPopupConfirm, LV_ALIGN_BOTTOM_MID, -48, rescanPopupPanel ? 0 : -8);
     auto *resetLabel = lv_label_create(rescanPopupConfirm);
@@ -761,7 +777,7 @@ void showM10ResetConfirmation()
 
     rescanPopupCancel = lv_button_create(buttonParent);
     lv_obj_remove_flag(rescanPopupCancel, LV_OBJ_FLAG_SCROLLABLE);
-    add_style_settings_button_style(rescanPopupCancel);
+    addQzssActionButtonStyle(rescanPopupCancel);
     lv_obj_set_size(rescanPopupCancel, 84, 28);
     lv_obj_align(rescanPopupCancel, LV_ALIGN_BOTTOM_MID, 48, rescanPopupPanel ? 0 : -8);
     auto *cancelLabel = lv_label_create(rescanPopupCancel);
@@ -801,7 +817,7 @@ bool setQzssReceptionEnabled(bool enabled)
     return QzssDcr::isEnabled() == enabled;
 }
 
-template <bool (*GetEnabled)(), bool (*SetEnabled)(bool)> void addQzssSwitch(lv_obj_t *panel, const char *text, int y)
+template <bool (*GetEnabled)()> void addQzssSwitch(lv_obj_t *panel, const char *text, int y, bool *pendingValue)
 {
 #if defined(T_LORA_PAGER)
     (void)y;
@@ -826,12 +842,15 @@ template <bool (*GetEnabled)(), bool (*SetEnabled)(bool)> void addQzssSwitch(lv_
     lv_obj_set_size(toggle, 50, 25);
     lv_obj_align(toggle, LV_ALIGN_TOP_RIGHT, 0, y);
 #endif
-    lv_obj_set_style_bg_color(toggle, lv_color_hex(0xb4b4b4), LV_PART_MAIN);
-    lv_obj_set_style_border_width(toggle, 2, LV_PART_MAIN);
-    lv_obj_set_style_border_color(toggle, lv_color_hex(0x606060), LV_PART_MAIN);
-    lv_obj_set_style_bg_color(toggle, lv_color_white(), LV_PART_KNOB);
+    lv_obj_set_style_bg_color(toggle, lv_color_hex(0xb4b4b4), LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_border_width(toggle, 2, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_border_color(toggle, lv_color_hex(0x606060), LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_bg_color(toggle, lv_color_white(), LV_PART_KNOB | LV_STATE_DEFAULT);
     lv_obj_set_style_bg_color(toggle, lv_color_hex(0x67ea94), LV_PART_INDICATOR | LV_STATE_CHECKED);
-    lv_obj_set_state(toggle, LV_STATE_CHECKED, GetEnabled());
+    lv_obj_set_style_bg_color(toggle, lv_color_hex(0x67ea94), LV_PART_INDICATOR | LV_STATE_PRESSED);
+    *pendingValue = GetEnabled();
+    lv_obj_set_state(toggle, LV_STATE_CHECKED, *pendingValue);
+    lv_obj_add_flag(toggle, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_obj_remove_flag(toggle, LV_OBJ_FLAG_SCROLLABLE);
     lv_group_add_obj(qzssGroup, toggle);
     lv_obj_add_event_cb(toggle, closeQzssOnEscape, LV_EVENT_KEY, nullptr);
@@ -840,12 +859,11 @@ template <bool (*GetEnabled)(), bool (*SetEnabled)(bool)> void addQzssSwitch(lv_
         toggle,
         [](lv_event_t *event) {
             auto *target = lv_event_get_target_obj(event);
-            const bool enabled = lv_obj_has_state(target, LV_STATE_CHECKED);
-            SetEnabled(enabled);
-            lv_obj_set_state(target, LV_STATE_CHECKED, GetEnabled());
-            updateQzssSettingsLabel();
+            auto *pending = static_cast<bool *>(lv_event_get_user_data(event));
+            if (pending)
+                *pending = lv_obj_has_state(target, LV_STATE_CHECKED);
         },
-        LV_EVENT_VALUE_CHANGED, nullptr);
+        LV_EVENT_VALUE_CHANGED, pendingValue);
 }
 
 void openQzssSettings(lv_event_t *event)
@@ -855,6 +873,9 @@ void openQzssSettings(lv_event_t *event)
         return;
 
     qzssClosing = false;
+    qzssPendingReceptionEnabled = QzssDcr::isEnabled();
+    qzssPendingForwardingEnabled = QzssDcr::isForwardingEnabled();
+    qzssPendingWakeOnMessageEnabled = QzssDcr::isWakeOnMessageEnabled();
     qzssGroup = lv_group_create();
     qzssDialog = lv_obj_create(lv_layer_top());
     lv_obj_remove_style_all(qzssDialog);
@@ -880,7 +901,7 @@ void openQzssSettings(lv_event_t *event)
     lv_obj_set_flex_align(panel, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START);
 #elif defined(T_DECK)
     lv_obj_set_style_pad_all(panel, 10, LV_PART_MAIN);
-    lv_obj_set_size(panel, lv_obj_get_style_width(reference, LV_PART_MAIN), 156);
+    lv_obj_set_size(panel, lv_obj_get_style_width(reference, LV_PART_MAIN), 200);
 #else
     lv_obj_set_style_pad_all(panel, 10, LV_PART_MAIN);
     lv_obj_set_size(panel, 228, 190);
@@ -888,35 +909,33 @@ void openQzssSettings(lv_event_t *event)
     lv_obj_set_scrollable(panel, false);
     lv_obj_center(panel);
     lv_label_set_text(lv_label_create(panel), "QZSS");
-    addQzssSwitch<QzssDcr::isEnabled, setQzssReceptionEnabled>(panel, "L1S Reception", 25);
-    addQzssSwitch<QzssDcr::isForwardingEnabled, QzssDcr::setForwardingEnabled>(panel, "LoRa Forwarding", 60);
-    addQzssSwitch<QzssDcr::isWakeOnMessageEnabled, QzssDcr::setWakeOnMessageEnabled>(panel, "Wake on Message", 90);
-
-    auto *buttonParent = panel;
-#if defined(T_DECK)
-    buttonParent = lv_obj_create(panel);
-    lv_obj_remove_style_all(buttonParent);
-    lv_obj_set_scrollable(buttonParent, false);
-    lv_obj_set_clickable(buttonParent, false);
-    lv_obj_set_size(buttonParent, LV_PCT(100), LV_SIZE_CONTENT);
-    lv_obj_align(buttonParent, LV_ALIGN_BOTTOM_MID, 0, 0);
-    lv_obj_set_flex_flow(buttonParent, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(buttonParent, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(buttonParent, 8, LV_PART_MAIN);
-#endif
+    addQzssSwitch<QzssDcr::isEnabled>(panel, "L1S Reception", 25, &qzssPendingReceptionEnabled);
+    addQzssSwitch<QzssDcr::isForwardingEnabled>(panel, "LoRa Forwarding", 60, &qzssPendingForwardingEnabled);
+    addQzssSwitch<QzssDcr::isWakeOnMessageEnabled>(panel, "Wake on Message", 90, &qzssPendingWakeOnMessageEnabled);
 
 #if defined(T_DECK) || defined(T_LORA_PAGER)
-    qzssRescanButton = lv_button_create(buttonParent);
+    auto *resetRow = lv_obj_create(panel);
+    lv_obj_remove_style_all(resetRow);
+    lv_obj_set_scrollable(resetRow, false);
+    lv_obj_set_clickable(resetRow, false);
+    lv_obj_set_size(resetRow, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(resetRow, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(resetRow, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+#if defined(T_DECK)
+    lv_obj_align(resetRow, LV_ALIGN_TOP_MID, 0, 118);
+#endif
+    lv_label_set_text(lv_label_create(resetRow), "Reset M10");
+    qzssRescanButton = lv_button_create(resetRow);
     lv_obj_remove_flag(qzssRescanButton, LV_OBJ_FLAG_SCROLLABLE);
 #if defined(T_LORA_PAGER)
-    add_style_settings_button_style(qzssRescanButton);
-#endif
-    lv_obj_set_style_shadow_width(qzssRescanButton, 0, LV_PART_MAIN);
-#if defined(T_LORA_PAGER)
-    lv_obj_set_size(qzssRescanButton, LV_SIZE_CONTENT, 22);
+    addQzssActionButtonStyle(qzssRescanButton);
+    lv_obj_set_size(qzssRescanButton, 50, 22);
     lv_obj_set_style_pad_top(qzssRescanButton, 0, LV_PART_MAIN);
     lv_obj_set_style_pad_bottom(qzssRescanButton, 0, LV_PART_MAIN);
+#else
+    lv_obj_set_size(qzssRescanButton, LV_SIZE_CONTENT, 22);
 #endif
+    lv_obj_set_style_shadow_width(qzssRescanButton, 0, LV_PART_MAIN);
     qzssRescanButtonLabel = lv_label_create(qzssRescanButton);
     updateRescanButton();
     lv_obj_center(qzssRescanButtonLabel);
@@ -927,19 +946,84 @@ void openQzssSettings(lv_event_t *event)
         qzssRescanButton, [](lv_event_t *) { showM10ResetConfirmation(); }, LV_EVENT_CLICKED, nullptr);
 #endif
 
-    auto *back = lv_button_create(buttonParent);
-    lv_obj_remove_flag(back, LV_OBJ_FLAG_SCROLLABLE);
-#if !defined(T_DECK)
-    add_style_settings_button_style(back);
-#endif
-    lv_obj_set_style_shadow_width(back, 0, LV_PART_MAIN);
+    auto *buttonParent = lv_obj_create(panel);
+    lv_obj_remove_style_all(buttonParent);
+    lv_obj_set_scrollable(buttonParent, false);
+    lv_obj_set_clickable(buttonParent, false);
+    lv_obj_set_size(buttonParent, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_flow(buttonParent, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(buttonParent, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
 #if defined(T_LORA_PAGER)
-    lv_obj_set_size(back, 80, 22);
-    lv_obj_set_style_pad_top(back, 0, LV_PART_MAIN);
-    lv_obj_set_style_pad_bottom(back, 0, LV_PART_MAIN);
+    lv_obj_set_style_pad_column(buttonParent, 4, LV_PART_MAIN);
 #elif defined(T_DECK)
+    lv_obj_align(buttonParent, LV_ALIGN_BOTTOM_MID, 0, 0);
+    lv_obj_set_style_pad_column(buttonParent, 8, LV_PART_MAIN);
+#else
+    lv_obj_align(buttonParent, LV_ALIGN_BOTTOM_MID, 0, 0);
+#endif
+
+    auto *ok = lv_button_create(buttonParent);
+    lv_obj_remove_flag(ok, LV_OBJ_FLAG_SCROLLABLE);
+#if !defined(T_DECK)
+    addQzssActionButtonStyle(ok);
+#endif
+    lv_obj_set_style_shadow_width(ok, 0, LV_PART_MAIN);
+#if defined(T_LORA_PAGER)
+    lv_obj_set_size(ok, LV_SIZE_CONTENT, 22);
+    lv_obj_set_style_pad_top(ok, 0, LV_PART_MAIN);
+    lv_obj_set_style_pad_bottom(ok, 0, LV_PART_MAIN);
+#elif defined(T_DECK)
+    lv_obj_set_size(ok, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+#else
+    lv_obj_set_size(ok, 80, 28);
+#endif
+    auto *okLabel = lv_label_create(ok);
+    lv_label_set_text(okLabel, "OK");
+    lv_obj_center(okLabel);
+    lv_group_add_obj(qzssGroup, ok);
+    lv_obj_add_event_cb(ok, closeQzssOnEscape, LV_EVENT_KEY, nullptr);
+    lv_obj_add_event_cb(ok, closeQzssOnCancel, LV_EVENT_CANCEL, nullptr);
+    lv_obj_add_event_cb(
+        ok,
+        [](lv_event_t *) {
+            const bool receptionSaved = setQzssReceptionEnabled(qzssPendingReceptionEnabled);
+            const bool forwardingSaved = QzssDcr::setForwardingEnabled(qzssPendingForwardingEnabled);
+            const bool wakeSaved = QzssDcr::setWakeOnMessageEnabled(qzssPendingWakeOnMessageEnabled);
+            if (!receptionSaved || !forwardingSaved || !wakeSaved)
+                LOG_WARN("Failed to save one or more QZSS settings");
+            updateQzssSettingsLabel();
+            closeQzssDialog();
+        },
+        LV_EVENT_CLICKED, nullptr);
+
+    auto *cancel = lv_button_create(buttonParent);
+    lv_obj_remove_flag(cancel, LV_OBJ_FLAG_SCROLLABLE);
+#if !defined(T_DECK)
+    addQzssActionButtonStyle(cancel);
+#endif
+    lv_obj_set_style_shadow_width(cancel, 0, LV_PART_MAIN);
+#if defined(T_LORA_PAGER)
+    lv_obj_set_size(cancel, LV_SIZE_CONTENT, 22);
+    lv_obj_set_style_pad_top(cancel, 0, LV_PART_MAIN);
+    lv_obj_set_style_pad_bottom(cancel, 0, LV_PART_MAIN);
+    lv_obj_set_style_pad_left(cancel, 10, LV_PART_MAIN | LV_STATE_DEFAULT);
+    lv_obj_set_style_pad_right(cancel, 10, LV_PART_MAIN | LV_STATE_DEFAULT);
+#elif defined(T_DECK)
+    lv_obj_set_size(cancel, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+#else
+    lv_obj_set_size(cancel, 80, 28);
+#endif
+    auto *cancelLabel = lv_label_create(cancel);
+    lv_label_set_text(cancelLabel, "Cancel");
+    lv_obj_center(cancelLabel);
+    lv_group_add_obj(qzssGroup, cancel);
+    lv_obj_add_event_cb(cancel, closeQzssOnEscape, LV_EVENT_KEY, nullptr);
+    lv_obj_add_event_cb(cancel, closeQzssOnCancel, LV_EVENT_CANCEL, nullptr);
+    lv_obj_add_event_cb(cancel, closeQzssOnCancel, LV_EVENT_CLICKED, nullptr);
+
+#if defined(T_DECK)
     auto *referenceButton = objects.obj13__ok_button_w;
-    for (auto *button : {qzssRescanButton, back}) {
+    for (auto *button : {qzssRescanButton, ok, cancel}) {
         lv_obj_set_size(button, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
         lv_obj_set_style_pad_left(button, 8, LV_PART_MAIN);
         lv_obj_set_style_pad_right(button, 8, LV_PART_MAIN);
@@ -947,17 +1031,7 @@ void openQzssSettings(lv_event_t *event)
         lv_obj_set_style_radius(button, lv_obj_get_style_radius(referenceButton, LV_PART_MAIN), LV_PART_MAIN);
         lv_obj_set_style_clip_corner(button, true, LV_PART_MAIN);
     }
-#else
-    lv_obj_set_size(back, 80, 28);
-    lv_obj_align(back, LV_ALIGN_BOTTOM_MID, 0, 0);
 #endif
-    auto *backLabel = lv_label_create(back);
-    lv_label_set_text(backLabel, "Back");
-    lv_obj_center(backLabel);
-    lv_group_add_obj(qzssGroup, back);
-    lv_obj_add_event_cb(back, closeQzssOnEscape, LV_EVENT_KEY, nullptr);
-    lv_obj_add_event_cb(back, closeQzssOnCancel, LV_EVENT_CANCEL, nullptr);
-    lv_obj_add_event_cb(back, closeQzssOnCancel, LV_EVENT_CLICKED, nullptr);
 
     lv_indev_t *primaryIndev = nullptr;
     for (auto *input = lv_indev_get_next(nullptr); input; input = lv_indev_get_next(input)) {
@@ -1125,6 +1199,8 @@ namespace
 constexpr uint32_t MUI_MESSAGE_SCREEN_TIMEOUT_MS = 5 * 1000;
 std::atomic<bool> muiMessageWakeRequested{false};
 bool muiMessageWakeActive = false;
+bool muiMessageWakeAwaitingWake = false;
+bool muiMessageWakeTimedOut = false;
 uint32_t muiMessageWakeStartedAt = 0;
 uint16_t muiMessagePreviousScreenTimeout = 0;
 
@@ -1142,37 +1218,41 @@ void serviceMuiMessageScreenWake()
         if (muiMessageWakeActive && driver->getScreenTimeout() == MUI_MESSAGE_SCREEN_TIMEOUT_MS / 1000)
             driver->setScreenTimeout(muiMessagePreviousScreenTimeout);
         muiMessageWakeActive = false;
+        muiMessageWakeAwaitingWake = false;
+        muiMessageWakeTimedOut = false;
         return;
     }
 
     auto *display = driver->getDisplay();
     if (muiMessageWakeRequested.exchange(false, std::memory_order_acq_rel)) {
         const bool wasPowersaving = driver->isPowersaving();
-        // Preserve the normal idle timeout when a message arrives while the display is already on.
         if (wasPowersaving) {
             if (!muiMessageWakeActive || driver->getScreenTimeout() != MUI_MESSAGE_SCREEN_TIMEOUT_MS / 1000)
                 muiMessagePreviousScreenTimeout = driver->getScreenTimeout();
-            muiMessageWakeStartedAt = Time::getMillis();
             muiMessageWakeActive = true;
+            muiMessageWakeAwaitingWake = true;
+            muiMessageWakeTimedOut = false;
             driver->setScreenTimeout(MUI_MESSAGE_SCREEN_TIMEOUT_MS / 1000);
-        } else {
-            if (muiMessageWakeActive && driver->getScreenTimeout() == MUI_MESSAGE_SCREEN_TIMEOUT_MS / 1000)
-                driver->setScreenTimeout(muiMessagePreviousScreenTimeout);
-            muiMessageWakeActive = false;
-        }
-        if (display)
-            lv_display_trigger_activity(display);
-        if (wasPowersaving)
+            if (display)
+                lv_display_trigger_activity(display);
             deviceScreen->forceWakeup();
+        }
     }
 
-    const bool userActive = display && lv_display_get_inactive_time(display) < MUI_MESSAGE_SCREEN_TIMEOUT_MS;
-    // Restoring the longer timeout while asleep makes the driver wake itself again.
-    if (muiMessageWakeActive && Throttle::hasElapsed(muiMessageWakeStartedAt, MUI_MESSAGE_SCREEN_TIMEOUT_MS) && userActive &&
-        !driver->isPowersaving()) {
-        if (driver->getScreenTimeout() == MUI_MESSAGE_SCREEN_TIMEOUT_MS / 1000)
-            driver->setScreenTimeout(muiMessagePreviousScreenTimeout);
-        muiMessageWakeActive = false;
+    if (muiMessageWakeActive) {
+        const bool isPowersaving = driver->isPowersaving();
+        if (muiMessageWakeAwaitingWake && !isPowersaving) {
+            muiMessageWakeAwaitingWake = false;
+            muiMessageWakeStartedAt = Time::getMillis();
+        } else if (muiMessageWakeTimedOut && !isPowersaving) {
+            if (driver->getScreenTimeout() == MUI_MESSAGE_SCREEN_TIMEOUT_MS / 1000)
+                driver->setScreenTimeout(muiMessagePreviousScreenTimeout);
+            muiMessageWakeActive = false;
+            muiMessageWakeTimedOut = false;
+        } else if (!muiMessageWakeAwaitingWake &&
+                   Throttle::hasElapsed(muiMessageWakeStartedAt, MUI_MESSAGE_SCREEN_TIMEOUT_MS) && isPowersaving) {
+            muiMessageWakeTimedOut = true;
+        }
     }
 }
 } // namespace
