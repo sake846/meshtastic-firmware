@@ -148,7 +148,7 @@ int32_t ExternalNotificationModule::runOnce()
 #endif
         // isNagging is the armed flag; nagCycleCutoff is only a deadline while it is set, so
         // short-circuit before the comparison. `millis() + durationMs` can land on any value.
-        const bool repeatAlert = moduleConfig.external_notification.nag_timeout > 0;
+        const bool repeatAlert = repeatNagging && moduleConfig.external_notification.nag_timeout > 0;
         const bool nagWindowExpired = !isNagging || Throttle::deadlinePassed(nagCycleCutoff);
         if (nagWindowExpired && !isRtttlPlaying) {
             // Turn off external notification immediately when timeout is reached, regardless of song state
@@ -392,6 +392,7 @@ void ExternalNotificationModule::stopNow()
     // Prevent the state machine from immediately re-triggering outputs after a manual stop.
     // Clearing isNagging disarms the cycle; nagCycleCutoff is never read without it.
     isNagging = false;
+    repeatNagging = false;
     buzzerShouldAlert = false;
     vibrationArmed = false;
 
@@ -546,7 +547,7 @@ ProcessMessage ExternalNotificationModule::handleReceived(const meshtastic_MeshP
                                                     (moduleConfig.external_notification.alert_message_buzzer && !is_muted)));
 
             if (genericShouldAlert || vibraShouldAlert || buzzerShouldAlert) {
-                armNagCycle();
+                armNagCycle(false);
             }
 
             if (genericShouldAlert) {
@@ -602,17 +603,22 @@ void ExternalNotificationModule::triggerVibraOutput()
     setExternalState(1, true);
 }
 
-void ExternalNotificationModule::armNagCycle()
+void ExternalNotificationModule::armNagCycle(bool allowRepeat)
 {
-    const uint32_t durationMs = moduleConfig.external_notification.nag_timeout
-                                    ? moduleConfig.external_notification.nag_timeout * 1000UL
-                                    : moduleConfig.external_notification.output_ms;
+    const uint32_t nagTimeout = moduleConfig.external_notification.nag_timeout;
+    const uint32_t outputDuration = moduleConfig.external_notification.output_ms
+                                        ? moduleConfig.external_notification.output_ms
+                                        : EXT_NOTIFICATION_MODULE_OUTPUT_MS;
+    const uint32_t durationMs = allowRepeat && nagTimeout ? nagTimeout * 1000UL
+                                                         : allowRepeat ? moduleConfig.external_notification.output_ms
+                                                                       : outputDuration;
     nagCycleCutoff = millis() + durationMs;
     LOG_INFO("Toggling nagCycleCutoff to %lu", nagCycleCutoff);
+    repeatNagging = allowRepeat && nagTimeout > 0;
     isNagging = true;
 }
 
-void ExternalNotificationModule::startNotification()
+void ExternalNotificationModule::startNotification(bool repeat)
 {
     if (!moduleConfig.external_notification.enabled || isSilenced)
         return;
@@ -630,7 +636,7 @@ void ExternalNotificationModule::startNotification()
 
     buzzerShouldAlert |= buzzer;
 
-    armNagCycle();
+    armNagCycle(repeat);
 
     if (generic) {
         LOG_INFO("externalNotificationModule - Generic alert");

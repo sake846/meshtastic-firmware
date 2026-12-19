@@ -17,6 +17,11 @@ class Throttle
         return !isWithinTimespanMs(lastExecutionMs, intervalMs);
     }
 
+    static bool hasElapsedAt(uint64_t nowMs, uint64_t lastExecutionMs, uint32_t intervalMs)
+    {
+        return nowMs - lastExecutionMs >= intervalMs;
+    }
+
     /// What is left of intervalMs since lastExecutionMs, 0 once it has passed. One clock read, so a
     /// caller waiting out the remainder cannot be preempted between the test and the subtraction.
     /// Same sentinel rule as isWithinTimespanMs(): 0 is not treated as "never run".

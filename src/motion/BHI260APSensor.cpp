@@ -5,6 +5,7 @@
 
 #include "UptimeClock.h"
 #include "detect/ScanI2CTwoWire.h"
+#include "graphics/MuiScreen.h"
 #include "mesh/Throttle.h"
 #include <BoschFirmware.h>
 #include <cstring>
@@ -34,7 +35,8 @@ void BHI260APSensor::onGravityVector(uint8_t, const uint8_t *data, uint32_t size
 
     bhy2_data_xyz gravity{};
     bhy2_parse_xyz(data, &gravity);
-    self->processGravityVector(gravity.x * self->gravityScale, gravity.y * self->gravityScale, gravity.z * self->gravityScale);
+    // Only the direction is needed; normalization cancels the sensor's scale.
+    self->processGravityVector(gravity.x, gravity.y, gravity.z);
 }
 
 void BHI260APSensor::processGravityVector(float x, float y, float z)
@@ -50,7 +52,8 @@ void BHI260APSensor::processGravityVector(float x, float y, float z)
     ++gravityVectorCount;
     lastGravityVectorMs = Time::getMillis();
 
-    const bool screenOn = screen && screen->isScreenOn();
+    const bool muiActive = config.display.displaymode == meshtastic_Config_DisplayConfig_DisplayMode_COLOR;
+    const bool screenOn = muiActive ? !graphics::isMuiScreenSleeping() : screen && screen->isScreenOn();
     if (Throttle::hasElapsed(lastTiltStatusLogMs, 1000)) {
         lastTiltStatusLogMs = Time::getMillis();
         LOG_DEBUG("BHI260AP tilt sample: enabled=%d screen=%s ref=%d gravity=%d,%d,%d",
@@ -58,8 +61,9 @@ void BHI260APSensor::processGravityVector(float x, float y, float z)
                   static_cast<int>(x * 1000), static_cast<int>(y * 1000), static_cast<int>(z * 1000));
     }
 
-    if (!config.display.wake_on_tap_or_motion || !screen || !tiltWakeReady) {
+    if (!config.display.wake_on_tap_or_motion || (!muiActive && !screen) || !tiltWakeReady) {
         hasTiltReference = false;
+        peakTiltDegrees = 0.0f;
         return;
     }
 
@@ -69,15 +73,25 @@ void BHI260APSensor::processGravityVector(float x, float y, float z)
         referenceGravity[1] = y;
         referenceGravity[2] = z;
         hasTiltReference = true;
+        peakTiltDegrees = 0.0f;
         if (!hadReference)
             LOG_DEBUG("BHI260AP tilt wake reference captured");
         return;
     }
 
+    constexpr float MIN_TILT_DEGREES = 60.0f;
+    constexpr float RETURN_DEGREES = 30.0f;
+    constexpr float RADIANS_TO_DEGREES = 57.2957795f;
     const float fromReference = referenceGravity[0] * x + referenceGravity[1] * y + referenceGravity[2] * z;
-    if (fromReference <= 0.5f) {
+    const float tiltDegrees = acosf(fmaxf(-1.0f, fminf(1.0f, fromReference))) * RADIANS_TO_DEGREES;
+    peakTiltDegrees = fmaxf(peakTiltDegrees, tiltDegrees);
+    if (peakTiltDegrees >= MIN_TILT_DEGREES && peakTiltDegrees - tiltDegrees >= RETURN_DEGREES) {
+        LOG_INFO("BHI260AP tilt wake triggered (peak=%d deg, returned=%d deg)", static_cast<int>(peakTiltDegrees),
+                 static_cast<int>(peakTiltDegrees - tiltDegrees));
         hasTiltReference = false;
-        LOG_INFO("BHI260AP tilt wake triggered (gravity dot=%d/1000)", static_cast<int>(fromReference * 1000));
+        peakTiltDegrees = 0.0f;
+        if (muiActive)
+            graphics::wakeMuiScreenForMotion();
         wakeScreen();
     }
 }
@@ -88,6 +102,7 @@ void BHI260APSensor::setTiltWakeEnabled(bool enabled)
     sensor.removeResultEvent(gravityVector, onGravityVector);
     gravityCallbackReady = false;
     hasTiltReference = false;
+    peakTiltDegrees = 0.0f;
 
     if (!enabled) {
         sensor.configure(gravityVector, 0, 0);
@@ -192,10 +207,11 @@ int32_t BHI260APSensor::runOnce()
 
 #ifdef BHI260AP_INT
 #ifdef T_LORA_PAGER
+    const int32_t interval = tiltWakeReady ? MOTION_SENSOR_CHECK_INTERVAL_MS : MOTION_SENSOR_IRQ_KEEPALIVE_MS;
     if (!BHI_IRQ && !Throttle::hasElapsed(lastPollMs, MOTION_SENSOR_IRQ_KEEPALIVE_MS))
-        return MOTION_SENSOR_IRQ_KEEPALIVE_MS;
+        return interval;
     pollSensor();
-    return MOTION_SENSOR_IRQ_KEEPALIVE_MS;
+    return interval;
 #else
     // The INT line is the fast path; the keepalive keeps the step counter alive without it.
     if (!BHI_IRQ && !Throttle::hasElapsed(lastPollMs, MOTION_SENSOR_IRQ_KEEPALIVE_MS))

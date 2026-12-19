@@ -12,6 +12,12 @@
 #if defined(HAS_QZSS_DCR)
 #include "QzqsmParser.h"
 #endif
+#if defined(TRACKER_T1000_E) || defined(HAS_QZSS_DCR)
+namespace QzssL1s
+{
+class Parser;
+}
+#endif
 #if GPS_PPS_DISCIPLINE
 #include "PpsDiscipline.h"
 #endif
@@ -317,6 +323,12 @@ class GPS : private concurrency::OSThread
     uint8_t m10CommandIndex = 0;
     UbxAck m10Ack;
     bool continueM10Setup();
+#ifdef TRACKER_T1000_E
+    void serviceT1000eQzss();
+#endif
+#if defined(TRACKER_T1000_E) || defined(HAS_QZSS_DCR)
+    static QzssL1s::Parser qzssL1sParser;
+#endif
 #if defined(HAS_QZSS_DCR) || defined(T_DECK) || defined(T_LORA_PAGER)
     bool respondsAsM10();
 #endif
@@ -330,6 +342,7 @@ class GPS : private concurrency::OSThread
     bool configureAt6668Qzss(bool enabled);
     bool detectAt6668L1s();
     bool configureAg3335Qzss(bool enabled);
+    int32_t processQzssReceiverConfig();
     Qzqsm::Parser qzqsmParser;
     std::atomic<bool> l1sReceptionSupported{false};
     std::atomic<bool> qzssDcrConfigPending{false};
