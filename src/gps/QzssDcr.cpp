@@ -58,7 +58,7 @@ constexpr uint32_t CRC24Q_POLY = 0x864CFB;
 constexpr uint32_t CRC24_MASK = 0xFFFFFF;
 constexpr uint8_t L1S_PREAMBLES[] = {0x53, 0x9A, 0xC6};
 constexpr uint32_t SETTINGS_MAGIC = 0x515A4C31;
-constexpr uint8_t SETTINGS_VERSION = 3;
+constexpr uint8_t SETTINGS_VERSION = 4;
 constexpr char RECENT_CACHE_FILE_NAME[] = "/prefs/qzss_dcr_recent.dat";
 constexpr uint32_t RECENT_CACHE_MAGIC = 0x51445243;
 constexpr uint8_t RECENT_CACHE_VERSION = 3;
@@ -129,6 +129,7 @@ uint8_t channelIndex = NO_CHANNEL;
 std::atomic<bool> enabled{true};
 std::atomic<bool> forwardingEnabled{true};
 std::atomic<bool> wakeOnMessageEnabled{true};
+std::atomic<bool> compactDisplayEnabled{true};
 std::atomic<bool> cancelForwarding{false};
 std::atomic<bool> m10Detected{false};
 std::atomic<bool> settingsLoaded{false};
@@ -174,7 +175,7 @@ struct SettingsRecord {
     uint8_t version;
     uint8_t enabled;
     uint8_t forwarding;
-    uint8_t wakeOnMessage;
+    uint8_t displayFlags;
 };
 static_assert(sizeof(SettingsRecord) == 8);
 
@@ -207,14 +208,17 @@ void loadSettings()
         file.close();
     }
 
-    const bool supportedVersion = (record.version == 1 && record.forwarding == 0 && record.wakeOnMessage == 0) ||
-                                  (record.version == 2 && record.wakeOnMessage == 0) ||
-                                  (record.version == SETTINGS_VERSION && record.wakeOnMessage <= 1);
+    const bool supportedVersion = (record.version == 1 && record.forwarding == 0 && record.displayFlags == 0) ||
+                                  (record.version == 2 && record.displayFlags == 0) ||
+                                  (record.version == 3 && record.displayFlags <= 1) ||
+                                  (record.version == SETTINGS_VERSION && record.displayFlags <= 3);
     if (bytesRead == sizeof(record) && record.magic == SETTINGS_MAGIC && supportedVersion) {
         enabled.store(record.enabled != 0);
         forwardingEnabled.store(record.version == 1 || record.forwarding == 1);
+        if (record.version >= 3)
+            wakeOnMessageEnabled.store((record.displayFlags & 1) != 0);
         if (record.version == SETTINGS_VERSION)
-            wakeOnMessageEnabled.store(record.wakeOnMessage == 1);
+            compactDisplayEnabled.store((record.displayFlags & 2) != 0);
     }
 #endif
 }
@@ -224,7 +228,8 @@ bool saveSettings()
 #ifdef FSCom
     const SettingsRecord record = {SETTINGS_MAGIC, SETTINGS_VERSION, static_cast<uint8_t>(enabled.load()),
                                    static_cast<uint8_t>(forwardingEnabled.load()),
-                                   static_cast<uint8_t>(wakeOnMessageEnabled.load())};
+                                   static_cast<uint8_t>((wakeOnMessageEnabled.load() ? 1 : 0) |
+                                                        (compactDisplayEnabled.load() ? 2 : 0))};
 #ifdef MESHTASTIC_ENCRYPTED_STORAGE
     if (EncryptedStorage::isLockdownActive()) {
         if (!EncryptedStorage::isUnlocked()) {
@@ -1594,6 +1599,26 @@ bool setWakeOnMessageEnabled(bool value)
     if (!saveSettings()) {
         wakeOnMessageEnabled.store(previous);
         LOG_WARN("Failed to save QZSS message wake setting");
+        return false;
+    }
+    return true;
+}
+
+bool isCompactDisplayEnabled()
+{
+    loadSettings();
+    return compactDisplayEnabled.load();
+}
+
+bool setCompactDisplayEnabled(bool value)
+{
+    loadSettings();
+    const bool previous = compactDisplayEnabled.exchange(value);
+    if (previous == value)
+        return true;
+    if (!saveSettings()) {
+        compactDisplayEnabled.store(previous);
+        LOG_WARN("Failed to save QZSS compact display setting");
         return false;
     }
     return true;

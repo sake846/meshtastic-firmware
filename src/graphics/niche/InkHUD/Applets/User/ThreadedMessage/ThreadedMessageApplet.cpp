@@ -1,6 +1,7 @@
 #ifdef MESHTASTIC_INCLUDE_INKHUD
 
 #include "./ThreadedMessageApplet.h"
+#include "graphics/QzssCompactDisplay.h"
 
 #include "gps/RTC.h"
 #include "mesh/NodeDB.h"
@@ -85,7 +86,7 @@ void InkHUD::ThreadedMessageApplet::onRender(bool full)
 
         // Grab data for message
         bool outgoing = (m.sender == myNodeInfo.my_node_num);
-        std::string bodyText = parse(std::string(MessageStore::getText(m))); // Parse any non-ascii chars
+        std::string bodyText = parse(graphics::formatQzssDisplayMessage(MessageStore::getText(m))); // Parse any non-ascii chars
 
         // Cache bottom Y of message text
         // - Used when drawing vertical line alongside

@@ -44,6 +44,7 @@ static void storePagerKeyboardBacklightBrightness()
 
 #if defined(HAS_QZSS_DCR)
 #include "gps/QzssDcr.h"
+#include "graphics/QzssCompactDisplay.h"
 #if defined(T_DECK) || defined(T_LORA_PAGER)
 #include "gps/GPS.h"
 #endif
@@ -463,7 +464,8 @@ namespace
 {
 QzssSettingsUiState readQzssSettingsUiState(void *)
 {
-    return {QzssDcr::isEnabled(), QzssDcr::isForwardingEnabled(), QzssDcr::isWakeOnMessageEnabled()};
+    return {QzssDcr::isEnabled(), QzssDcr::isForwardingEnabled(), QzssDcr::isWakeOnMessageEnabled(),
+            QzssDcr::isCompactDisplayEnabled()};
 }
 
 bool saveQzssSettingsUiState(void *, const QzssSettingsUiState &settings)
@@ -471,9 +473,11 @@ bool saveQzssSettingsUiState(void *, const QzssSettingsUiState &settings)
     QzssDcr::setReceptionEnabled(settings.receptionEnabled);
     QzssDcr::setForwardingEnabled(settings.forwardingEnabled);
     QzssDcr::setWakeOnMessageEnabled(settings.wakeOnMessageEnabled);
+    QzssDcr::setCompactDisplayEnabled(settings.compactDisplayEnabled);
     return QzssDcr::isEnabled() == settings.receptionEnabled &&
            QzssDcr::isForwardingEnabled() == settings.forwardingEnabled &&
-           QzssDcr::isWakeOnMessageEnabled() == settings.wakeOnMessageEnabled;
+           QzssDcr::isWakeOnMessageEnabled() == settings.wakeOnMessageEnabled &&
+           QzssDcr::isCompactDisplayEnabled() == settings.compactDisplayEnabled;
 }
 
 void setQzssReceptionUiEnabled(void *, bool enabled)
@@ -550,6 +554,7 @@ void configureQzssSettingsUi()
     QzssSettingsUiCallbacks callbacks{};
     callbacks.read = readQzssSettingsUiState;
     callbacks.save = saveQzssSettingsUiState;
+    callbacks.formatMessageForDisplay = [](void *, std::string_view text) { return formatQzssDisplayMessage(text); };
     callbacks.setReceptionEnabled = setQzssReceptionUiEnabled;
     callbacks.readReceptionStatus = readQzssReceptionUiStatus;
     callbacks.satelliteIdForNode = getQzssSatelliteIdForNode;

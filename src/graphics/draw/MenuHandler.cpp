@@ -2153,24 +2153,28 @@ void menuHandler::qzssDcrToggleMenu()
         return;
     }
 
-    static MenuOption<bool> options[] = {
+    static MenuOption<int> options[] = {
         {"Back", OptionsAction::Back},
-        {"", OptionsAction::Select, true},
-        {"", OptionsAction::Select, false},
+        {"", OptionsAction::Select, 0},
+        {"", OptionsAction::Select, 1},
+        {"", OptionsAction::Select, 2},
     };
     options[1].label = QzssDcr::isEnabled() ? "DCR: On" : "DCR: Off";
     options[2].label = QzssDcr::isForwardingEnabled() ? "FWD: On" : "FWD: Off";
+    options[3].label = QzssDcr::isCompactDisplayEnabled() ? "Compact: On" : "Compact: Off";
     constexpr size_t optionCount = sizeof(options) / sizeof(options[0]);
     static std::array<const char *, optionCount> labels{};
 
-    auto bannerOptions = createStaticBannerOptions("QZSS", options, labels, [](const MenuOption<bool> &option, int) {
+    auto bannerOptions = createStaticBannerOptions("QZSS", options, labels, [](const MenuOption<int> &option, int) {
         if (option.action == OptionsAction::Back || !gps || !gps->supportsL1sReception()) {
             menuQueue = PositionBaseMenu;
         } else {
-            if (option.value)
+            if (option.value == 0)
                 QzssDcr::setReceptionEnabled(!QzssDcr::isEnabled());
-            else
+            else if (option.value == 1)
                 QzssDcr::setForwardingEnabled(!QzssDcr::isForwardingEnabled());
+            else
+                QzssDcr::setCompactDisplayEnabled(!QzssDcr::isCompactDisplayEnabled());
             menuQueue = QzssDcrToggleMenu;
         }
         screen->runNow();
