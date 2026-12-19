@@ -1,4 +1,5 @@
 #pragma once
+#include "PhoneTextPacer.h"
 
 #include <Arduino.h>
 #include <assert.h>
@@ -76,6 +77,7 @@ class MeshService
     /// The current nonce for the newest packet which has been queued for the phone. Bumped from
     /// whichever task queued it, read by loop(), hence atomic.
     std::atomic<uint32_t> fromNum{0};
+    PhoneTextPacer phoneTextPacer;
 
     /// Updated in loop() to detect when fromNum changes
     uint32_t oldFromNum = 0;
