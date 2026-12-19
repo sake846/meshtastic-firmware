@@ -74,7 +74,7 @@ constexpr uint8_t QZSS_L1CA_SIG_ID = 0;
 constexpr uint8_t QZSS_L1S_SIG_ID = 1;
 constexpr uint8_t MAX_DECODED_QZSS_MESSAGES = 16;
 #if defined(M5STACK_UNITC6L) && defined(HAS_RGB_LED)
-constexpr uint32_t QZSS_DCR_LED_ALERT_MS = 2000;
+constexpr uint32_t QZSS_DCR_LED_ALERT_MS = 1000;
 #endif
 #ifdef QZSS_DISABLE_LORA_FORWARDING
 constexpr bool LORA_FORWARDING_AVAILABLE = false;
@@ -3942,7 +3942,7 @@ void processL1sFrame(const uint8_t *frame, uint8_t svId)
     hasMt43Or44 = true;
 #if defined(M5STACK_UNITC6L) && defined(HAS_RGB_LED)
     if (ambientLightingThread)
-        ambientLightingThread->flashLighting(QZSS_DCR_LED_ALERT_MS, 255, 255, 0);
+        ambientLightingThread->flashLighting(QZSS_DCR_LED_ALERT_MS, 255, 0, 0);
 #endif
     if (messageType == 44 && isDcxNullMessage(frame))
         return;
