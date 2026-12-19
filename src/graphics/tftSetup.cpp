@@ -45,6 +45,7 @@ static void storePagerKeyboardBacklightBrightness()
 #if defined(HAS_QZSS_DCR)
 #include "gps/QzssDcr.h"
 #include "graphics/QzssCompactDisplay.h"
+#include "graphics/QzssChatDisplay.h"
 #if defined(T_DECK) || defined(T_LORA_PAGER)
 #include "gps/GPS.h"
 #endif
@@ -555,6 +556,9 @@ void configureQzssSettingsUi()
     callbacks.read = readQzssSettingsUiState;
     callbacks.save = saveQzssSettingsUiState;
     callbacks.formatMessageForDisplay = [](void *, std::string_view text) { return formatQzssDisplayMessage(text); };
+    callbacks.mergeMessagePart = [](void *, std::vector<std::string> &parts, std::string_view text, std::string &displayText) {
+        return mergeQzssDisplayPart(parts, text, displayText);
+    };
     callbacks.setReceptionEnabled = setQzssReceptionUiEnabled;
     callbacks.readReceptionStatus = readQzssReceptionUiStatus;
     callbacks.satelliteIdForNode = getQzssSatelliteIdForNode;
