@@ -1743,8 +1743,7 @@ std::string dcrCodeName(DcrCode table, uint64_t code)
 
 const char *dcrComment(uint32_t code, char *unknownBuffer, size_t unknownBufferSize);
 
-bool appendDcrNotifications(DcrChat &chat, const uint8_t *frame, bool tsunamiCleared = false,
-                            uint32_t tsunamiWarning = 0)
+bool appendDcrNotifications(DcrChat &chat, const uint8_t *frame, bool tsunamiCleared = false)
 {
     std::vector<std::string> seen;
     char commentBuffer[128];
@@ -1756,18 +1755,8 @@ bool appendDcrNotifications(DcrChat &chat, const uint8_t *frame, bool tsunamiCle
         if (std::find(seen.begin(), seen.end(), text) != seen.end())
             continue;
         seen.emplace_back(text);
-        if (tsunamiWarning && code >= 121 && code <= 124) {
-            const char *tag = code == 121   ? "＜大津波警報＞"
-                              : code == 122 ? "＜津波警報＞"
-                              : code == 123 ? "＜津波注意報＞"
-                                            : "＜津波予報＞";
-            std::string taggedText(tag);
-            taggedText.append(text);
-            if (!chat.appendInstruction(taggedText))
-                return false;
-        } else if (!chat.appendInstruction(text)) {
+        if (!chat.appendInstruction(text))
             return false;
-        }
     }
     return true;
 }
@@ -1810,69 +1799,69 @@ const char *dcrComment(uint32_t code, char *unknownBuffer, size_t unknownBufferS
     case 101:
         return "今後、若干の海面変動のおそれ。";
     case 102:
-        return "若干の海面変動あり。被害のおそれなし。";
+        return "今後、若干の海面変動のおそれ（被害の心配なし）。";
     case 103:
-        return "海面変動が続く見込み。";
+        return "しばらく海面変動が続く見込み。";
     case 104:
     case 213:
-        return "海面変動が続く見込み。海水浴・磯釣り注意。";
+        return "海面変動が続く見込み。海水浴・磯釣り等は注意。";
     case 105:
     case 214:
-        return "海面変動が続く見込み。磯釣り等に注意。";
+        return "海面変動が続く見込み。磯釣り等は注意。";
     case 107:
-        return "現在、津波警報・注意報の発表なし。";
+        return "大津波警報・津波警報・注意報の発表なし。";
     case 109:
-        return "満潮と重なると津波が高くなる。厳重警戒。";
+        return "満潮と重なると津波が高くなるため厳重警戒。";
     case 110:
-        return "満潮と重なると津波が高くなる。十分注意。";
+        return "満潮と重なると津波が高くなるため十分注意。";
     case 111:
-        return "場所により予想を超える津波到達のおそれ。";
+        return "観測値より高い津波が到達しているおそれ。";
     case 112:
-        return "津波がさらに高くなる可能性。";
+        return "今後、津波がさらに高くなるおそれ。";
     case 113:
-        return "沖合観測から津波到達を推定。";
+        return "沖合観測から推定される沿岸では既に到達と推定。";
     case 114:
-        return "津波の最大波まで数時間かかることがあります。";
+        return "観測開始から最大波まで数時間以上かかる場合あり。";
     case 115:
-        return "沖合で津波観測。沿岸ではさらに高い津波のおそれ。";
+        return "沖合の観測値のため、沿岸ではさらに高くなります。";
     case 121:
-        return "甚大な被害が発生。直ちに避難、解除まで離れない。津波は繰り返し襲来。";
+        return "＜大津波警報＞甚大被害が発生。直ちに避難、解除まで離れない。津波は繰り返し襲来。";
     case 122:
-        return "被害が発生。直ちに高台等へ避難、解除まで離れない。津波は繰り返し襲来。";
+        return "＜津波警報＞被害が発生。直ちに高台等へ避難、解除まで離れない。津波は繰り返し襲来。";
     case 123:
-        return "海中・海岸は危険。海から上がり、解除まで近づかない。";
+        return "＜津波注意報＞海・海岸は危険。直ちに海から上がり離れ、解除まで入水・接近禁止。";
     case 124:
-        return "若干の海面変動。被害のおそれなし。";
+        return "＜津波予報＞若干の海面変動予想（被害の心配なし）。";
     case 131:
-        return "沿岸・川沿いは直ちに避難。警報解除まで戻らない。";
+        return "直ちに避難、解除まで離れない。到達予想より数時間後に最大となる場合あり。";
     case 132:
-        return "場所により予想を超える高さの津波のおそれ。";
-    case 141:
-        return "東日本大震災級の津波が来襲。";
+        return "場所により予想より高い津波のおそれ。";
     case 142:
-        return "沖合で高い津波。大津波・津波警報に切替。";
+        return "沖合の高波観測で大津波・津波警報へ切替。";
     case 143:
-        return "沖合で高い津波。大津波・津波警報を変更。";
+        return "沖合の高波観測で大津波・津波警報を更新。";
     case 144:
-        return "沖合で高い津波を観測。大津波警報に切替。";
+        return "沖合の高波観測で大津波警報へ切替。";
     case 145:
-        return "沖合で高い津波を観測。大津波警報を変更。";
+        return "沖合の高波観測で大津波警報を更新。";
     case 146:
-        return "沖合で高い津波を観測。津波警報に切替。";
+        return "沖合の高波観測で津波警報へ切替。";
     case 147:
-        return "沖合で高い津波を観測。津波警報を変更。";
+        return "沖合の高波観測で津波警報を更新。";
     case 148:
-        return "沖合で高い津波。津波予想を変更。";
+        return "沖合の高波観測で津波の高さ予想を更新。";
+    case 149:
+        return "直ちに避難してください。";
     case 150:
-        return "南海トラフ地震臨時情報発表中。";
+        return "南海トラフ地震臨時情報を発表中。";
     case 201:
         return "強い揺れに警戒。";
     case 211:
-        return "津波警報等を発表中。";
+        return "津波警報・注意報を発表中。";
     case 212:
-        return "日本沿岸で若干の海面変動のおそれ。被害の心配なし。";
+        return "日本沿岸で若干の海面変動のおそれ（被害の心配なし）。";
     case 215:
-        return "この地震による津波の心配なし。";
+        return "津波の心配なし。";
     case 216:
         return "震源が海底なら津波のおそれ。";
     case 217:
@@ -1890,23 +1879,23 @@ const char *dcrComment(uint32_t code, char *unknownBuffer, size_t unknownBufferS
     case 226:
         return "震源近傍で津波のおそれ。";
     case 227:
-        return "震源付近で小さな津波のおそれ。被害の心配なし。";
+        return "震源近傍で小さな津波のおそれ（被害の心配なし）。";
     case 228:
-        return "この規模で震源が浅い海域の場合、津波のおそれ。";
+        return "海域の浅い地震のため津波のおそれ。";
     case 229:
-        return "日本への津波は調査中。";
+        return "日本への津波有無を調査中。";
     case 230:
-        return "日本への津波影響なし。";
+        return "日本への津波の影響なし。";
     case 241:
         return "緊急地震速報を発表中。";
     case 242:
-        return "緊急地震速報発表済み。観測最大震度2。";
+        return "緊急地震速報を発表中（最大震度2）。";
     case 243:
-        return "緊急地震速報発表済み。観測最大震度1。";
+        return "緊急地震速報を発表中（最大震度1）。";
     case 244:
-        return "緊急地震速報発表済み。震度1以上の観測なし。";
+        return "緊急地震速報を発表中（震度1以上未観測）。";
     case 245:
-        return "緊急地震速報発表済み。強い揺れの観測なし。";
+        return "緊急地震速報を発表したが強い揺れは未観測。";
     default:
         if (const char *name = dcrName(DcrCode::NotificationOnDisasterPrevention, code, nullptr))
             return name;
@@ -1933,7 +1922,7 @@ bool appendDcrComments(DcrChat &chat, const uint8_t *frame, bool warningEnded)
         return false;
     for (unsigned i = 0; i < 3; ++i) {
         const char *comment = comments[i];
-        if (!comment || (evacuation && std::strcmp(comment, "ただちに避難してください。") == 0) ||
+        if (!comment || (evacuation && std::strcmp(comment, "直ちに避難してください。") == 0) ||
             (i > 0 && comments[0] && std::strcmp(comment, comments[0]) == 0) ||
             (i > 1 && comments[1] && std::strcmp(comment, comments[1]) == 0))
             continue;
@@ -2024,7 +2013,7 @@ bool appendDcrEarthquake(DcrChat &chat, const uint8_t *frame, uint32_t hazard, t
         const char *magnitudeValue = dcrName(DcrCode::EewMagnitude, magnitudeCode, nullptr);
         const char *depthValue = dcrName(DcrCode::DepthOfHypocenter, depthCode, nullptr);
         const std::string magnitude = magnitudeValue ? std::string("M") + magnitudeValue
-                                                     : "コード " + std::to_string(magnitudeCode);
+                                                     : "Mコード " + std::to_string(magnitudeCode);
         const std::string depth = depthValue ? depthValue : "コード " + std::to_string(depthCode);
         if (!chat.append("震源 %s", epicenter.c_str()) ||
             !chat.append("規模 %s / 深さ %s", magnitude.c_str(), depth.c_str()))
@@ -2149,7 +2138,7 @@ bool appendDcrEarthquake(DcrChat &chat, const uint8_t *frame, uint32_t hazard, t
     const char *magnitudeValue = dcrName(DcrCode::HypocenterMagnitude, magnitudeCode, nullptr);
     const char *depthValue = dcrName(DcrCode::DepthOfHypocenter, depthCode, nullptr);
     const std::string magnitude = magnitudeValue ? std::string("M") + magnitudeValue
-                                                 : "コード " + std::to_string(magnitudeCode);
+                                                 : "Mコード " + std::to_string(magnitudeCode);
     const std::string depth = depthValue ? depthValue : "コード " + std::to_string(depthCode);
     if (!chat.append("震源 %s", epicenter.c_str()) ||
         !chat.append("規模 %s / 深さ %s", magnitude.c_str(), depth.c_str()))
@@ -2221,7 +2210,7 @@ bool appendDcrTsunami(DcrChat &chat, const uint8_t *frame, uint32_t hazard, time
     }
 
     if (domestic) {
-        if (!appendDcrNotifications(chat, frame, cleared, warning))
+        if (!appendDcrNotifications(chat, frame, cleared))
             return false;
         if (cleared) {
             std::string text = "☀ 警報解除";
@@ -2782,7 +2771,7 @@ bool formatDcrMessage(const uint8_t *frame, DecodedQzssMessages &messages)
         ok = cancelled ? chat.append("解除") : appendDcrTyphoon(chat, frame, issued);
         break;
     default:
-        ok = chat.append("この災害種別の詳細項目は未対応です。入力電文を保持しています。");
+        ok = chat.append("この災害種別の詳細項目は未対応です。");
         break;
     }
     return ok && chat.finish();
@@ -2797,7 +2786,7 @@ bool formatDcxInstruction(uint32_t code, char *text, size_t capacity)
     case 1:
     case 127:
     case 255:
-        std::snprintf(text, capacity, "直ちに命を守る行動をとってください。");
+        std::snprintf(text, capacity, "直ちに命を守るための最善の行動を。");
         return true;
     case 126:
         std::snprintf(text, capacity, "これはDCXの試験です。");
@@ -2849,7 +2838,7 @@ bool formatDcxInstruction(uint32_t code, char *text, size_t capacity)
             std::snprintf(text, capacity, "%sに%s。", locations[location], actions[action]);
         return true;
     }
-    std::snprintf(text, capacity, "行動指示 コード %u", static_cast<unsigned>(code));
+    std::snprintf(text, capacity, "コード %u", static_cast<unsigned>(code));
     return true;
 }
 
@@ -3077,64 +3066,28 @@ bool appendDcxA18Fields(DecodedQzssMessages &messages, const uint8_t *frame, uin
 }
 
 struct DcxJAlertInstruction {
-    const char *headline;
-    const char *action;
     bool allClear = false;
 };
 
 const DcxJAlertInstruction *dcxJAlertInstruction(uint32_t code)
 {
     static constexpr DcxJAlertInstruction instructions[] = {
-        {"ミサイル発射の可能性", "建物内か地下へ避難。"},
-        {"ミサイルは通過したとみられる", "不審物に近づかず、直ちに警察・消防へ通報。", true},
-        {"ミサイルは海に落下したとみられる", "不審物に近づかず、直ちに警察・消防へ通報。", true},
-        {"ミサイルは日本に飛来しない見込み", "", true},
-        {"ミサイルが周辺に落下するおそれ", "直ちに建物内か地下へ避難。"},
-        {"ミサイル迎撃・破片落下のおそれ", "屋内避難を続け、続報を確認。"},
-        {"ミサイルは周辺に落下したとみられる", "屋内避難を続け、続報を確認。"},
-        {"ミサイルは日本に落下しない見込み", "", true},
+        {false}, {true}, {true}, {true}, {false}, {false}, {false}, {true},
     };
     return code >= 128 && code <= 135 ? &instructions[code - 128] : nullptr;
 }
 
-bool appendDcxChatInstruction(DcrChat &chat, bool japan, bool jAlert, bool regionalLibrary, uint32_t libraryVersion,
-                              uint32_t code, const DcxJAlertInstruction *jAlertInstruction)
+bool appendDcxChatInstruction(DcrChat &chat, bool japan, uint32_t libraryVersion, uint32_t code)
 {
-    if (!code || code == 126 || code == 136)
+    if (!japan || !code || code == 126 || code == 136)
         return true;
-    if (japan && regionalLibrary) {
-        if (jAlert) {
-            if (libraryVersion == 0 && jAlertInstruction)
-                return chat.appendInstruction(jAlertInstruction->headline) &&
-                       chat.appendInstruction(jAlertInstruction->action);
-            char unsupported[128];
-            std::snprintf(unsupported, sizeof(unsupported),
-                          "行動指示コード %u（国・地域指示表 第%u版）は未対応です。元電文を確認してください。",
-                          static_cast<unsigned>(code), static_cast<unsigned>(libraryVersion + 1));
-            return chat.appendInstruction(unsupported);
-        }
-        char text[144];
+    char text[144];
+    if (libraryVersion == 0) {
         formatDcxInstruction(code, text, sizeof(text));
-        return chat.appendInstruction(text);
+    } else {
+        std::snprintf(text, sizeof(text), "コード %u", static_cast<unsigned>(code));
     }
-    if (regionalLibrary) {
-        char unsupported[96];
-        std::snprintf(unsupported, sizeof(unsupported), "行動指示 コード %u（国・地域指示表は未対応）",
-                      static_cast<unsigned>(code));
-        return chat.appendInstruction(unsupported);
-    }
-
-    const uint32_t actionA = code >> 5;
-    const uint32_t actionB = code & 0x1f;
-    const char *a = dcxInternationalInstructionA(actionA);
-    const char *b = dcxInternationalInstructionB(actionB);
-    if (std::strcmp(a, "未定義の行動指示") == 0 || std::strcmp(b, "未定義の行動指示") == 0) {
-        char unknown[48];
-        std::snprintf(unknown, sizeof(unknown), "行動指示 コード %u", static_cast<unsigned>(code));
-        return chat.appendInstruction(unknown);
-    }
-    return (!actionA || chat.appendInstruction(a)) &&
-           (!actionB || std::strcmp(a, b) == 0 || chat.appendInstruction(b));
+    return !text[0] || chat.appendInstruction(text);
 }
 
 std::string dcxMunicipality(uint32_t code)
@@ -3223,7 +3176,6 @@ bool formatDcxChatMessage(const uint8_t *frame, DecodedQzssMessages &messages)
     const uint32_t onsetMinute = getBits(frame, 50, 14);
     const uint32_t duration = getBits(frame, 64, 2);
     const uint32_t code = getBits(frame, 70, 10);
-    const bool regionalLibrary = getBit(frame, 66);
     const uint32_t libraryVersion = getBits(frame, 67, 3);
     const bool japan = country == 111;
     const bool jAlert = japan && (provider == 2 || provider == 3);
@@ -3250,9 +3202,7 @@ bool formatDcxChatMessage(const uint8_t *frame, DecodedQzssMessages &messages)
     header.append(hazardText);
     DcrChat chat(messages, header, {}, status, hazardText, true);
 
-    const bool instructionSupported = japan;
-    if (instructionSupported &&
-        !appendDcxChatInstruction(chat, japan, jAlert, regionalLibrary, libraryVersion, code, instruction))
+    if (!appendDcxChatInstruction(chat, japan, libraryVersion, code))
         return false;
 
     const uint32_t extraArea = getBits64(frame, 163, 49);
@@ -3278,7 +3228,7 @@ bool formatDcxChatMessage(const uint8_t *frame, DecodedQzssMessages &messages)
     if (!test && !cleared && !jAlert && severity && !chat.append("重大度 %s", dcxSeverityText(severity)))
         return false;
     char onsetText[32];
-    if (!test && !cleared && onsetMinute &&
+    if (onsetMinute &&
         formatDcxOnsetLocalTime(onsetWeek, onsetMinute, onsetText, sizeof(onsetText)) &&
         !chat.append("発生見込み %s", onsetText))
         return false;
