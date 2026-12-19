@@ -7,6 +7,7 @@
 #include "buzz.h"
 #include "configuration.h"
 #include "gps/QzssDcr.h"
+#include "graphics/MuiScreen.h"
 #include "graphics/Screen.h"
 #include "graphics/SharedUIDisplay.h"
 #include "graphics/draw/MessageRenderer.h"
@@ -40,11 +41,10 @@ ProcessMessage TextMessageModule::handleReceived(const meshtastic_MeshPacket &mp
             auto *display = screen ? screen->getDisplayDevice() : nullptr;
             graphics::MessageRenderer::handleNewMessage(display, *sm, mp);
         })
-    // Only trigger screen wake if configuration allows it and the channel/sender isn't muted.
-    // An alert breaks through the mute: in COLOR display mode handleNewMessage() above never runs,
-    // so this trigger is the only wake an alert would get.
+    // Alerts bypass channel mute while still following the configured screen-wake policy.
     if (shouldWakeOnReceivedMessage() && (!isMutedForPacket(mp) || MeshService::isAlertPayload(mp))) {
         powerFSM.trigger(EVENT_RECEIVED_MSG);
+        graphics::showMuiScreenForReceivedMessage();
     }
 
     // Notify any observers (e.g. external modules that care about packets)

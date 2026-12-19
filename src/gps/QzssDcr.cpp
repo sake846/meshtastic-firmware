@@ -18,6 +18,7 @@
 #include "concurrency/Lock.h"
 #include "concurrency/LockGuard.h"
 #include "concurrency/OSThread.h"
+#include "graphics/MuiScreen.h"
 #include "graphics/Screen.h"
 #include "gps/RTC.h"
 #include "mesh/Channels.h"
@@ -60,7 +61,7 @@ constexpr uint32_t CRC24Q_POLY = 0x864CFB;
 constexpr uint32_t CRC24_MASK = 0xFFFFFF;
 constexpr uint8_t L1S_PREAMBLES[] = {0x53, 0x9A, 0xC6};
 constexpr uint32_t SETTINGS_MAGIC = 0x515A4C31;
-constexpr uint8_t SETTINGS_VERSION = 2;
+constexpr uint8_t SETTINGS_VERSION = 3;
 constexpr char RECENT_CACHE_FILE_NAME[] = "/prefs/qzss_dcr_recent.dat";
 constexpr uint32_t RECENT_CACHE_MAGIC = 0x51445243;
 constexpr uint8_t RECENT_CACHE_VERSION = 3;
@@ -138,6 +139,7 @@ bool hasNodeHeardUpdate = false;
 uint8_t channelIndex = NO_CHANNEL;
 std::atomic<bool> enabled{true};
 std::atomic<bool> forwardingEnabled{true};
+std::atomic<bool> wakeOnMessageEnabled{true};
 std::atomic<bool> cancelForwarding{false};
 std::atomic<bool> m10Detected{false};
 std::atomic<bool> settingsLoaded{false};
@@ -183,8 +185,9 @@ struct SettingsRecord {
     uint8_t version;
     uint8_t enabled;
     uint8_t forwarding;
-    uint8_t reserved;
+    uint8_t wakeOnMessage;
 };
+static_assert(sizeof(SettingsRecord) == 8);
 
 void loadSettings()
 {
@@ -215,10 +218,14 @@ void loadSettings()
         file.close();
     }
 
-    if (bytesRead == sizeof(record) && record.magic == SETTINGS_MAGIC && record.reserved == 0 &&
-        ((record.version == 1 && record.forwarding == 0) || record.version == SETTINGS_VERSION)) {
+    const bool supportedVersion = (record.version == 1 && record.forwarding == 0 && record.wakeOnMessage == 0) ||
+                                  (record.version == 2 && record.wakeOnMessage == 0) ||
+                                  (record.version == SETTINGS_VERSION && record.wakeOnMessage <= 1);
+    if (bytesRead == sizeof(record) && record.magic == SETTINGS_MAGIC && supportedVersion) {
         enabled.store(record.enabled != 0);
         forwardingEnabled.store(record.version == 1 || record.forwarding == 1);
+        if (record.version == SETTINGS_VERSION)
+            wakeOnMessageEnabled.store(record.wakeOnMessage == 1);
     }
 #endif
 }
@@ -227,7 +234,8 @@ bool saveSettings()
 {
 #ifdef FSCom
     const SettingsRecord record = {SETTINGS_MAGIC, SETTINGS_VERSION, static_cast<uint8_t>(enabled.load()),
-                                   static_cast<uint8_t>(forwardingEnabled.load()), 0};
+                                   static_cast<uint8_t>(forwardingEnabled.load()),
+                                   static_cast<uint8_t>(wakeOnMessageEnabled.load())};
 #ifdef MESHTASTIC_ENCRYPTED_STORAGE
     if (EncryptedStorage::isLockdownActive()) {
         if (!EncryptedStorage::isUnlocked()) {
@@ -3808,8 +3816,10 @@ void cancelMatchingReport(uint64_t id)
 void wakeScreenForAlert(uint8_t channel)
 {
     if (shouldWakeOnReceivedMessage() &&
-        (channel >= channelFile.channels_count || !channels.getByIndex(channel).settings.module_settings.is_muted))
+        (channel >= channelFile.channels_count || !channels.getByIndex(channel).settings.module_settings.is_muted)) {
         powerFSM.trigger(EVENT_RECEIVED_MSG);
+        graphics::showMuiScreenForReceivedMessage();
+    }
 }
 
 void publishIncoming(const IncomingReport &incoming)
@@ -4674,6 +4684,26 @@ bool setForwardingEnabled(bool value)
     }
     if (!value)
         cancelForwarding.store(true);
+    return true;
+}
+
+bool isWakeOnMessageEnabled()
+{
+    loadSettings();
+    return wakeOnMessageEnabled.load();
+}
+
+bool setWakeOnMessageEnabled(bool value)
+{
+    loadSettings();
+    const bool previous = wakeOnMessageEnabled.exchange(value);
+    if (previous == value)
+        return true;
+    if (!saveSettings()) {
+        wakeOnMessageEnabled.store(previous);
+        LOG_WARN("Failed to save QZSS message wake setting");
+        return false;
+    }
     return true;
 }
 
