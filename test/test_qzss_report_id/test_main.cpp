@@ -87,6 +87,40 @@ void test_report_id_suffix_is_parsed_and_stripped()
     TEST_ASSERT_TRUE(part.text == "DCX alert\ntext [QZSS ID=0123456789A]");
 }
 
+void test_visible_id_is_high_four_hex_digits_of_report_id()
+{
+    TEST_ASSERT_TRUE(QzssDcr::reportVisibleId(0x0123456789abULL) == 0x0123);
+    TEST_ASSERT_TRUE(QzssDcr::reportVisibleId(0xffff00112233ULL) == 0xffff);
+    TEST_ASSERT_TRUE(QzssDcr::reportVisibleId(0x000000000000ULL) == 0);
+}
+
+void test_current_format_recognizes_single_and_multipart_reports()
+{
+    ChatPart part;
+    TEST_ASSERT_TRUE(parseChatPart("【通常】 12/11 14:32 発表\n津波情報\n\n注意 [QZSS ID=0123456789AB]", 16, part));
+    TEST_ASSERT_TRUE(part.hasId);
+    TEST_ASSERT_EQUAL_UINT8(1, part.total);
+    TEST_ASSERT_FALSE(part.dcx);
+    TEST_ASSERT_TRUE(part.id == 0x0123456789abULL);
+    TEST_ASSERT_TRUE(parseChatPart("【警報】 Jアラート・消防庁\nミサイル攻撃\n\n[7B92 1/2]\n避難", 16, part));
+    TEST_ASSERT_TRUE(part.hasVisibleId);
+    TEST_ASSERT_TRUE(part.visibleId == 0x7b92);
+    TEST_ASSERT_EQUAL_UINT8(1, part.number);
+    TEST_ASSERT_EQUAL_UINT8(2, part.total);
+    TEST_ASSERT_TRUE(part.dcx);
+    TEST_ASSERT_TRUE(parseChatPart("[7B92 2/2]\n対象地域 [QZSS ID=0123456789AB]", 16, part));
+    TEST_ASSERT_EQUAL_UINT8(2, part.number);
+    TEST_ASSERT_EQUAL_UINT8(2, part.total);
+    TEST_ASSERT_TRUE(part.hasVisibleId && part.visibleId == 0x7b92);
+    TEST_ASSERT_TRUE(part.hasId && part.id == 0x0123456789abULL);
+    TEST_ASSERT_TRUE(part.text == "[7B92 2/2]\n対象地域");
+    TEST_ASSERT_TRUE(parseChatPart("(7B92 2/2)\n対象地域 [QZSS ID=0123456789AB]", 16, part));
+    TEST_ASSERT_TRUE(part.hasVisibleId && part.visibleId == 0x7b92);
+    TEST_ASSERT_FALSE(parseChatPart("[7B92 2/2)\ninvalid", 16, part));
+    TEST_ASSERT_FALSE(parseChatPart("[7B92 1/2]\nmissing header", 16, part));
+    TEST_ASSERT_FALSE(parseChatPart("(7B92 3/2)\ninvalid", 16, part));
+}
+
 void test_recent_reports_keep_64_ids_until_evicted()
 {
     RecentReports reports;
@@ -125,6 +159,8 @@ void setup()
     RUN_TEST(test_parses_split_headers_without_id);
     RUN_TEST(test_rejects_invalid_chat_parts);
     RUN_TEST(test_report_id_suffix_is_parsed_and_stripped);
+    RUN_TEST(test_current_format_recognizes_single_and_multipart_reports);
+    RUN_TEST(test_visible_id_is_high_four_hex_digits_of_report_id);
     RUN_TEST(test_recent_reports_keep_64_ids_until_evicted);
     RUN_TEST(test_distinct_report_ids_have_independent_state);
     std::exit(UNITY_END());

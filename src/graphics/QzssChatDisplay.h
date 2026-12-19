@@ -38,26 +38,14 @@ inline bool parseQzssDisplayPart(std::string_view text, QzssDisplayPart &part)
             return false;
         marker = text.substr(markerStart, markerEnd - markerStart);
     }
-    if (!isQzssPartMarker(marker) || marker.back() != ')')
+    uint16_t id = 0;
+    uint8_t number = 0;
+    uint8_t total = 0;
+    if (!QzssDcr::parseVisiblePartMarker(marker, 16, id, number, total) || (number == 1) != !part.header.empty())
         return false;
     part.id = marker.substr(1, 4);
-    size_t pos = 6;
-    const auto readNumber = [&]() {
-        size_t number = 0;
-        while (pos < marker.size() && marker[pos] >= '0' && marker[pos] <= '9') {
-            number = number * 10 + static_cast<size_t>(marker[pos++] - '0');
-            if (number > 16)
-                return size_t{0};
-        }
-        return number;
-    };
-    part.number = readNumber();
-    if (!part.number || pos >= marker.size() || marker[pos++] != '/')
-        return false;
-    part.total = readNumber();
-    if (part.total < 2 || part.number > part.total || pos + 1 != marker.size() ||
-        (part.number == 1) != !part.header.empty())
-        return false;
+    part.number = number;
+    part.total = total;
     if (markerStart + marker.size() >= text.size())
         return false;
     part.body = text.substr(markerStart + marker.size() + 1);
@@ -76,8 +64,8 @@ inline std::string joinQzssDisplayParts(const std::vector<std::string> &parts, s
         if (!parseQzssDisplayPart(parts[i], part)) {
             if (!result.empty())
                 result.push_back('\n');
-            result.append("(").append(id).append(" ").append(std::to_string(i + 1)).append("/")
-                .append(std::to_string(parts.size())).append(") 未受信");
+            result.append("[").append(id).append(" ").append(std::to_string(i + 1)).append("/")
+                .append(std::to_string(parts.size())).append("] 未受信");
             previousAvailable = false;
             continue;
         }

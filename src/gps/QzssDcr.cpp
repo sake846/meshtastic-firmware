@@ -446,6 +446,8 @@ struct IncomingReport {
     uint32_t lastPartAt;
     uint64_t id;
     bool hasId;
+    uint16_t visibleId;
+    bool hasVisibleId;
     std::array<IncomingPart, MAX_DECODED_QZSS_MESSAGES> parts;
 };
 
@@ -945,11 +947,11 @@ void processL1sFrame(const uint8_t *frame, uint8_t svId)
 
     auto &messages = chatBuffers->decoded;
     messages.tailReserve = 0;
-    if (!formatReport(frame, messageType, messages))
+    if (!formatReport(frame, messageType, id, messages))
         return;
     if (needsForwarding && messages.length[messages.count - 1] + REPORT_ID_SUFFIX_SIZE >= DCR_CHAT_CAPACITY) {
         messages.tailReserve = REPORT_ID_SUFFIX_SIZE;
-        if (!formatReport(frame, messageType, messages))
+        if (!formatReport(frame, messageType, id, messages))
             return;
     }
 
@@ -1234,9 +1236,19 @@ void handleMeshText(const meshtastic_MeshPacket &packet)
     }
 
     auto incoming = std::find_if(incomingReports.begin(), incomingReports.end(), [&](const auto &report) {
-        return report.sender == packet.from && report.channel == packet.channel && report.loRa == loRa && report.dcx == part.dcx;
+        if (report.sender != packet.from || report.channel != packet.channel || report.loRa != loRa ||
+            report.hasVisibleId != part.hasVisibleId)
+            return false;
+        if (!part.hasVisibleId)
+            return report.dcx == part.dcx;
+        if (report.visibleId != part.visibleId || report.total != part.total ||
+            Throttle::hasElapsed(report.lastPartAt, MULTIPART_TIMEOUT_MS) ||
+            (report.hasId && part.hasId && report.id != part.id))
+            return false;
+        const auto &received = report.parts[part.number - 1];
+        return received.text.empty() || received.text == part.text;
     });
-    if (incoming != incomingReports.end() &&
+    if (!part.hasVisibleId && incoming != incomingReports.end() &&
         (incoming->total != part.total || Throttle::hasElapsed(incoming->lastPartAt, MULTIPART_TIMEOUT_MS) ||
          (part.number == 1 && !incoming->parts[0].text.empty() && incoming->parts[0].packetId != packet.id))) {
         incomingReports.erase(incoming);
@@ -1246,7 +1258,8 @@ void handleMeshText(const meshtastic_MeshPacket &packet)
         if (incomingReports.size() == MAX_RECEIVED_REPORTS) {
             incomingReports.pop_front();
         }
-        incomingReports.push_back({packet.from, packet.channel, part.total, loRa, part.dcx, now, 0, false, {}});
+        incomingReports.push_back({packet.from, packet.channel, part.total, loRa, part.dcx, now, 0, false,
+                                   part.visibleId, part.hasVisibleId, {}});
         incoming = std::prev(incomingReports.end());
     }
     if (part.hasId) {

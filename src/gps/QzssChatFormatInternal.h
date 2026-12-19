@@ -2,6 +2,7 @@
 
 #include "QzssMessageFormat.h"
 #include "QzssDcrCodeTables.h"
+#include "QzssReportId.h"
 #include <algorithm>
 #include <cstdio>
 #include <cstring>
@@ -12,14 +13,13 @@
 #include <utility>
 #include <vector>
 #include <time.h>
-#include <SHA256.h>
 
 namespace QzssDcr
 {
 using DcrCode = QzssDcrCodeTables::Id;
 
 inline constexpr size_t DCR_CHAT_PART_LIMIT = 200;
-inline constexpr size_t DCR_CHAT_PART_NUMBER_RESERVE = sizeof("(FFFF 99/99)") - 1;
+inline constexpr size_t DCR_CHAT_PART_NUMBER_RESERVE = sizeof("[FFFF 99/99]") - 1;
 static_assert(MAX_DECODED_QZSS_MESSAGES <= 99);
 
 struct DcrChatBlock {
@@ -32,9 +32,8 @@ struct DcrChatBlock {
 class DcrChat
 {
   public:
-    DcrChat(DecodedQzssMessages &messages, std::string_view header, std::string_view time = {},
-            std::string_view status = {}, std::string_view title = {}, bool archive = false)
-        : messages(messages), header(header), time(time), status(status), title(title), archive(archive)
+    DcrChat(DecodedQzssMessages &messages, std::string_view header, uint64_t reportId)
+        : messages(messages), header(header), visibleId(reportVisibleId(reportId))
     {
         messages.count = 0;
     }
@@ -116,13 +115,15 @@ class DcrChat
         if (complete.size() <= partLimit)
             return storeParts({complete});
 
-        const std::string id = messageId();
+        char shortId[5];
+        std::snprintf(shortId, sizeof(shortId), "%04X", static_cast<unsigned>(visibleId));
+        const std::string id(shortId);
         unsigned numberDigits = 1;
         std::vector<std::string> bodies;
         for (;;) {
             const std::string largest(numberDigits, '9');
-            const std::string firstMarker = "(" + id + " 1/" + largest + ")";
-            const std::string continuationMarker = "(" + id + " " + largest + "/" + largest + ")";
+            const std::string firstMarker = "[" + id + " 1/" + largest + "]";
+            const std::string continuationMarker = "[" + id + " " + largest + "/" + largest + "]";
             const std::string firstPrefix = std::string(header) + "\n\n" + firstMarker + "\n";
             const std::string continuationPrefix = continuationMarker + "\n";
             if (firstPrefix.size() + 4 > partLimit || continuationPrefix.size() + 4 > partLimit)
@@ -195,7 +196,7 @@ class DcrChat
         parts.reserve(bodies.size());
         for (size_t i = 0; i < bodies.size(); ++i) {
             char marker[24];
-            const int length = std::snprintf(marker, sizeof(marker), "(%s %u/%u)\n", id.c_str(),
+            const int length = std::snprintf(marker, sizeof(marker), "[%s %u/%u]\n", id.c_str(),
                                              static_cast<unsigned>(i + 1), static_cast<unsigned>(bodies.size()));
             if (length < 0 || static_cast<size_t>(length) >= sizeof(marker))
                 return false;
@@ -323,65 +324,6 @@ class DcrChat
         return chunks;
     }
 
-    static void appendJsonString(SHA256 &hash, std::string_view text)
-    {
-        static constexpr char hex[] = "0123456789abcdef";
-        hash.update("\"", 1);
-        for (unsigned char value : text) {
-            char escaped[6];
-            size_t length = 1;
-            if (value == '"' || value == '\\') {
-                escaped[0] = '\\';
-                escaped[1] = static_cast<char>(value);
-                length = 2;
-            } else if (value == '\b' || value == '\f' || value == '\n' || value == '\r' || value == '\t') {
-                escaped[0] = '\\';
-                escaped[1] = value == '\b' ? 'b' : value == '\f' ? 'f' : value == '\n' ? 'n' : value == '\r' ? 'r' : 't';
-                length = 2;
-            } else if (value < 0x20) {
-                escaped[0] = '\\';
-                escaped[1] = 'u';
-                escaped[2] = '0';
-                escaped[3] = '0';
-                escaped[4] = hex[value >> 4];
-                escaped[5] = hex[value & 0x0f];
-                length = 6;
-            } else {
-                escaped[0] = static_cast<char>(value);
-            }
-            hash.update(escaped, length);
-        }
-        hash.update("\"", 1);
-    }
-
-    std::string messageId() const
-    {
-        SHA256 hash;
-        hash.reset();
-        hash.update("[", 1);
-        if (archive)
-            hash.update("null", 4);
-        else
-            appendJsonString(hash, time);
-        const char *archiveValue = archive ? ",true," : ",false,";
-        hash.update(archiveValue, std::strlen(archiveValue));
-        appendJsonString(hash, status);
-        hash.update(",", 1);
-        appendJsonString(hash, title);
-        hash.update(",[", 2);
-        for (size_t i = 0; i < blocks.size(); ++i) {
-            if (i)
-                hash.update(",", 1);
-            appendJsonString(hash, blocks[i].text);
-        }
-        hash.update("]]", 2);
-        uint8_t digest[SHA256::HASH_SIZE];
-        hash.finalize(digest, sizeof(digest));
-        static constexpr char hex[] = "0123456789ABCDEF";
-        char id[5] = {hex[digest[0] >> 4], hex[digest[0] & 0x0f], hex[digest[1] >> 4], hex[digest[1] & 0x0f], '\0'};
-        return id;
-    }
-
     bool storeParts(const std::vector<std::string> &parts)
     {
         if (parts.empty() || parts.size() > MAX_DECODED_QZSS_MESSAGES)
@@ -399,15 +341,12 @@ class DcrChat
 
     DecodedQzssMessages &messages;
     std::string_view header;
-    std::string_view time;
-    std::string_view status;
-    std::string_view title;
-    bool archive;
+    uint16_t visibleId;
     std::vector<DcrChatBlock> blocks;
 };
 
 const char *dcrName(DcrCode table, uint64_t code, const char *fallback);
 bool formatDcrJapaneseTime(time_t timestamp, char *output, size_t capacity);
-bool formatDcrMessage(const uint8_t *frame, DecodedQzssMessages &messages);
-bool formatDcxChatMessage(const uint8_t *frame, DecodedQzssMessages &messages);
+bool formatDcrMessage(const uint8_t *frame, uint64_t reportId, DecodedQzssMessages &messages);
+bool formatDcxChatMessage(const uint8_t *frame, uint64_t reportId, DecodedQzssMessages &messages);
 } // namespace QzssDcr

@@ -25,9 +25,9 @@ const char *dcrName(DcrCode table, uint64_t code, const char *fallback)
     return name ? name : fallback;
 }
 
-bool formatReport(const uint8_t *frame, uint8_t messageType, DecodedQzssMessages &messages)
+bool formatReport(const uint8_t *frame, uint8_t messageType, uint64_t reportId, DecodedQzssMessages &messages)
 {
-    return messageType == 43 ? formatDcrMessage(frame, messages) : formatDcxChatMessage(frame, messages);
+    return messageType == 43 ? formatDcrMessage(frame, reportId, messages) : formatDcxChatMessage(frame, reportId, messages);
 }
 } // namespace QzssDcr
 #endif

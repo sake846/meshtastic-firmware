@@ -19,7 +19,6 @@
 #include <time.h>
 #include <utility>
 #include <vector>
-#include <SHA256.h>
 
 #include "QzssChatFormatInternal.h"
 
@@ -1226,7 +1225,7 @@ const char *dcxChatProviderGroup(uint32_t country, uint32_t provider)
 
 } // namespace
 
-bool formatDcxChatMessage(const uint8_t *frame, DecodedQzssMessages &messages)
+bool formatDcxChatMessage(const uint8_t *frame, uint64_t reportId, DecodedQzssMessages &messages)
 {
     const uint32_t type = getBits(frame, 24, 2);
     const uint32_t country = getBits(frame, 26, 9);
@@ -1262,7 +1261,7 @@ bool formatDcxChatMessage(const uint8_t *frame, DecodedQzssMessages &messages)
     }
     header.push_back('\n');
     header.append(hazardText);
-    DcrChat chat(messages, header, {}, status, hazardText, true);
+    DcrChat chat(messages, header, reportId);
 
     if (!appendDcxChatInstruction(chat, japan, library, libraryVersion, code))
         return false;

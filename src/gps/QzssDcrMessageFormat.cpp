@@ -19,7 +19,6 @@
 #include <time.h>
 #include <utility>
 #include <vector>
-#include <SHA256.h>
 
 #include "QzssChatFormatInternal.h"
 
@@ -1142,7 +1141,7 @@ const char *dcrChatStatus(uint32_t hazard, uint32_t type)
 
 } // namespace
 
-bool formatDcrMessage(const uint8_t *frame, DecodedQzssMessages &messages)
+bool formatDcrMessage(const uint8_t *frame, uint64_t reportId, DecodedQzssMessages &messages)
 {
     const uint32_t hazard = getBits(frame, 17, 4);
     const uint32_t info = getBits(frame, 41, 2);
@@ -1187,7 +1186,6 @@ bool formatDcrMessage(const uint8_t *frame, DecodedQzssMessages &messages)
     const bool weatherCleared = hazard == 10 && weatherState == 2;
     const bool floodCleared = hazard == 11 && dcrRegionalWarningsCleared(frame, DCR_FLOOD, 1);
     const bool marineCleared = hazard == 14 && dcrRegionalWarningsCleared(frame, DCR_MARINE, 0);
-    const std::string reportStatus = marineCleared ? "解除" : informationStatus;
     char fallbackTitle[64];
     const char *baseTitle = dcrChatTitle(hazard);
     if (!baseTitle) {
@@ -1230,7 +1228,7 @@ bool formatDcrMessage(const uint8_t *frame, DecodedQzssMessages &messages)
     header.append(issuedText);
     header.append(" 発表\n");
     header.append(title);
-    DcrChat chat(messages, header, issuedText, reportStatus, title);
+    DcrChat chat(messages, header, reportId);
     bool ok = true;
     switch (hazard) {
     case 1:

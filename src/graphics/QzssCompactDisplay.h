@@ -5,6 +5,7 @@
 #include <string_view>
 #if defined(HAS_QZSS_DCR)
 #include "gps/QzssDcr.h"
+#include "gps/QzssReportId.h"
 #endif
 
 namespace graphics
@@ -12,20 +13,10 @@ namespace graphics
 #if defined(HAS_QZSS_DCR)
 inline bool isQzssPartMarker(std::string_view line)
 {
-    if (line.size() < 10 || line.front() != '(' || line[5] != ' ')
-        return false;
-    for (size_t i = 1; i < 5; ++i) {
-        if (!((line[i] >= '0' && line[i] <= '9') || (line[i] >= 'A' && line[i] <= 'F')))
-            return false;
-    }
-    size_t i = 6;
-    const auto skipDigits = [&]() {
-        const size_t start = i;
-        while (i < line.size() && line[i] >= '0' && line[i] <= '9')
-            ++i;
-        return i != start;
-    };
-    return skipDigits() && i < line.size() && line[i++] == '/' && skipDigits() && i < line.size() && line[i] == ')';
+    uint16_t id = 0;
+    uint8_t number = 0;
+    uint8_t total = 0;
+    return QzssDcr::parseVisiblePartMarker(line, 99, id, number, total, true);
 }
 
 inline bool isQzssPacketHeader(std::string_view line)

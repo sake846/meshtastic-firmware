@@ -27,6 +27,6 @@ struct DecodedQzssMessages {
     uint8_t tailReserve;
 };
 
-bool formatReport(const uint8_t *frame, uint8_t messageType, DecodedQzssMessages &messages);
+bool formatReport(const uint8_t *frame, uint8_t messageType, uint64_t reportId, DecodedQzssMessages &messages);
 bool isDcxNullMessage(const uint8_t *frame);
 } // namespace QzssDcr

@@ -24,6 +24,11 @@ inline uint64_t reportId(const uint8_t *frame)
     return hash >> 16;
 }
 
+inline constexpr uint16_t reportVisibleId(uint64_t id)
+{
+    return static_cast<uint16_t>(id >> 32);
+}
+
 struct ChatPart {
     std::string_view text;
     uint8_t number = 1;
@@ -31,6 +36,8 @@ struct ChatPart {
     bool dcx = false;
     uint64_t id = 0;
     bool hasId = false;
+    uint16_t visibleId = 0;
+    bool hasVisibleId = false;
 };
 
 inline bool appendReportId(char *text, size_t capacity, uint16_t &length, uint64_t id)
@@ -74,6 +81,69 @@ inline bool parseReportId(std::string_view &text, uint64_t &id)
     return true;
 }
 
+inline bool isCurrentDcrHeader(std::string_view header)
+{
+    constexpr std::string_view prefixes[] = {"【未使用】 ", "【最優先】 ", "【優先】 ", "【通常】 ", "【予約】 ",
+                                              "【訓練・試験】 ", "【訓練/試験】 "};
+    for (auto prefix : prefixes) {
+        if (header.starts_with(prefix))
+            return true;
+    }
+    return false;
+}
+
+inline bool isCurrentDcxHeader(std::string_view header)
+{
+    constexpr std::string_view prefixes[] = {"【試験】", "【警報】", "【更新】", "【解除】", "【避難解除】", "【誤報取消】"};
+    for (auto prefix : prefixes) {
+        if (header.starts_with(prefix))
+            return true;
+    }
+    return false;
+}
+
+inline bool isVisiblePartMarkerPrefix(std::string_view line)
+{
+    if (line.size() < 6 || (line.front() != '[' && line.front() != '(') || line[5] != ' ')
+        return false;
+    for (size_t i = 1; i < 5; ++i) {
+        if (!((line[i] >= '0' && line[i] <= '9') || (line[i] >= 'A' && line[i] <= 'F')))
+            return false;
+    }
+    return true;
+}
+
+inline bool parseVisiblePartMarker(std::string_view line, uint8_t maxParts, uint16_t &id, uint8_t &number, uint8_t &total,
+                                   bool allowTrailing = false)
+{
+    if (line.size() < 10 || !isVisiblePartMarkerPrefix(line))
+        return false;
+    const char closing = line.front() == '[' ? ']' : ')';
+    uint16_t visibleId = 0;
+    for (size_t i = 1; i < 5; ++i) {
+        const unsigned digit = line[i] <= '9' ? line[i] - '0' : line[i] - 'A' + 10;
+        visibleId = static_cast<uint16_t>((visibleId << 4) | digit);
+    }
+    size_t field = 6;
+    const auto readNumber = [&](uint8_t &value) {
+        unsigned parsed = 0;
+        const size_t start = field;
+        while (field < line.size() && line[field] >= '0' && line[field] <= '9') {
+            parsed = parsed * 10 + static_cast<unsigned>(line[field++] - '0');
+            if (parsed > maxParts)
+                return false;
+        }
+        value = static_cast<uint8_t>(parsed);
+        return field != start && value != 0;
+    };
+    if (!readNumber(number) || field >= line.size() || line[field++] != '/' || !readNumber(total) ||
+        field >= line.size() || line[field] != closing || (!allowTrailing && field + 1 != line.size()) ||
+        total < 2 || number > total)
+        return false;
+    id = visibleId;
+    return true;
+}
+
 inline bool parseChatPart(std::string_view text, uint8_t maxParts, ChatPart &part)
 {
     const auto lineEnd = text.find('\n');
@@ -87,14 +157,15 @@ inline bool parseChatPart(std::string_view text, uint8_t maxParts, ChatPart &par
     const bool azarashiDcx = header.starts_with("### DCX Message - ");
     const bool legacyDcr = type == "DCR" && (header.size() == 3 || header[3] == ' ');
     const bool legacyDcx = type == "DCX" && (header.size() == 3 || header[3] == ' ');
-    const bool meshtasticDcr = header.starts_with("【訓練】 ") ||
+    const bool continuation = isVisiblePartMarkerPrefix(header);
+    const bool meshtasticDcr = isCurrentDcrHeader(header) || header.starts_with("【訓練】 ") ||
                                (header.size() >= 6 && header[2] == '/' && header[5] == ' ');
-    const bool meshtasticDcx = header.starts_with("【試験】") || header.starts_with("[警報]") ||
+    const bool meshtasticDcx = isCurrentDcxHeader(header) || header.starts_with("[警報]") ||
                                header.starts_with("[更新]") || header.starts_with("[解除]") ||
                                header.starts_with("[避難解除]") || header.starts_with("[誤報取消]") ||
                                header.starts_with("[状態不明]");
     if (!summaryDcr && !summaryDcx && !azarashiDcr && !azarashiDcx && !legacyDcr && !legacyDcx &&
-        !meshtasticDcr && !meshtasticDcx)
+        !meshtasticDcr && !meshtasticDcx && !continuation)
         return false;
 
     part = {text, 1, 1, summaryDcx || azarashiDcx || legacyDcx || meshtasticDcx, 0, false};
@@ -117,46 +188,26 @@ inline bool parseChatPart(std::string_view text, uint8_t maxParts, ChatPart &par
             return false;
     }
 
-    const auto readVisiblePartMarker = [&](std::string_view line) {
-        if (line.size() < 10 || line.front() != '(')
-            return false;
-        size_t field = 1;
-        for (unsigned i = 0; i < 4; ++i) {
-            const char digit = line[field++];
-            if (!((digit >= '0' && digit <= '9') || (digit >= 'A' && digit <= 'F')))
-                return false;
-        }
-        if (field >= line.size() || line[field++] != ' ')
-            return false;
-        const auto readNumber = [&](uint8_t &value) {
-            unsigned number = 0;
-            const size_t start = field;
-            while (field < line.size() && line[field] >= '0' && line[field] <= '9') {
-                number = number * 10 + static_cast<unsigned>(line[field++] - '0');
-                if (number > maxParts)
-                    return false;
-            }
-            value = static_cast<uint8_t>(number);
-            return field != start && value != 0;
-        };
-        if (!readNumber(part.number) || field >= line.size() || line[field++] != '/' || !readNumber(part.total) ||
-            field + 1 != line.size() || line[field] != ')' || part.total < 2 || part.number > part.total)
-            return false;
-        return true;
-    };
     std::string_view markerLine;
-    if (text.starts_with("(")) {
-        markerLine = text.substr(0, lineEnd);
+    if (continuation) {
+        markerLine = header;
     } else {
-        const size_t markerStart = text.find("\n\n(");
+        const size_t markerStart = text.find("\n\n");
         if (markerStart != text.npos) {
             const size_t start = markerStart + 2;
-            const size_t end = text.find('\n', start);
-            if (end != text.npos)
-                markerLine = text.substr(start, end - start);
+            const auto candidate = text.substr(start, text.find('\n', start) - start);
+            if (isVisiblePartMarkerPrefix(candidate))
+                markerLine = candidate;
         }
     }
-    if (!markerLine.empty() && !readVisiblePartMarker(markerLine))
+    if (!markerLine.empty()) {
+        if (!parseVisiblePartMarker(markerLine, maxParts, part.visibleId, part.number, part.total))
+            return false;
+        part.hasVisibleId = true;
+    }
+    if (continuation && (!part.hasVisibleId || part.number == 1))
+        return false;
+    if (!continuation && part.hasVisibleId && part.number != 1)
         return false;
 
     if (part.number == part.total)
