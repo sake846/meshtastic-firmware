@@ -14,6 +14,7 @@
 #include "input/TLoraPagerKeyboard.h"
 #include "mesh/NodeDB.h"
 #include "motion/AccelerometerThread.h"
+#include <atomic>
 extern AccelerometerThread *accelerometerThread;
 
 static uint8_t getPagerKeyboardBacklightBrightness()
@@ -306,6 +307,42 @@ class IndicatorRemoteFS : public IRemoteFS
 
 DeviceScreen *deviceScreen = nullptr;
 
+#if defined(T_LORA_PAGER)
+namespace graphics
+{
+namespace
+{
+std::atomic<bool> muiScreenSleeping{false};
+std::atomic<bool> muiMotionWakeRequested{false};
+}
+
+bool isMuiScreenSleeping()
+{
+    return muiScreenSleeping.load();
+}
+
+void wakeMuiScreenForMotion()
+{
+    muiMotionWakeRequested.store(true);
+}
+
+void serviceMuiMotionWakeRequest()
+{
+    const bool active = config.display.displaymode == meshtastic_Config_DisplayConfig_DisplayMode_COLOR;
+    if (muiMotionWakeRequested.exchange(false) && active) {
+        deviceScreen->cancelMessageDisplayWake();
+        deviceScreen->forceWakeup();
+    }
+}
+
+void updateMuiScreenSleepState()
+{
+    const auto driver = deviceScreen->getDisplayDriver();
+    muiScreenSleeping.store(driver && driver->isPowersaving());
+}
+} // namespace graphics
+#endif
+
 #ifndef TFT_TASK_STACK_SIZE
 #define TFT_TASK_STACK_SIZE 16384
 #endif
@@ -572,7 +609,13 @@ void tft_task_handler(void *param = nullptr)
 {
     while (true) {
         // No lock held here on purpose - device-ui guards its own SPI access.
+#if defined(T_LORA_PAGER)
+        graphics::serviceMuiMotionWakeRequest();
+#endif
         deviceScreen->task_handler();
+#if defined(T_LORA_PAGER)
+        graphics::updateMuiScreenSleepState();
+#endif
 #if defined(HAS_QZSS_DCR)
         graphics::serviceMuiScreenWakeRequest();
 #endif
