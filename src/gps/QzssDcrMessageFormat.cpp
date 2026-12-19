@@ -62,14 +62,20 @@ const char *dcrHazardText(uint32_t hazard)
 const char *dcrReportClassificationText(uint32_t classification, char *fallback, size_t capacity)
 {
     switch (classification) {
+    case 0:
+        return "未使用";
     case 1:
         return "最優先";
     case 2:
         return "優先";
     case 3:
         return "通常";
+    case 4:
+    case 5:
+    case 6:
+        return "予約";
     case 7:
-        return "訓練/試験";
+        return "訓練・試験";
     default:
         std::snprintf(fallback, capacity, "コード %u", static_cast<unsigned>(classification));
         return fallback;
@@ -265,45 +271,45 @@ const char *dcrComment(uint32_t code, char *unknownBuffer, size_t unknownBufferS
 {
     switch (code) {
     case 101:
-        return "今後、若干の海面変動のおそれ。";
+        return "若干の海面変動のおそれ。";
     case 102:
-        return "今後、若干の海面変動のおそれ（被害の心配なし）。";
+        return "若干の海面変動のおそれ（被害の心配なし）。";
     case 103:
         return "しばらく海面変動が続く見込み。";
     case 104:
-    case 213:
-        return "海面変動が続く見込み。海水浴・磯釣り等は注意。";
+        return "海面変動が続く見込み。海水浴・磯釣り等に注意。";
     case 105:
-    case 214:
-        return "海面変動が続く見込み。磯釣り等は注意。";
+        return "海面変動が続く見込み。磯釣り等に注意。";
     case 107:
         return "大津波警報・津波警報・注意報の発表なし。";
     case 109:
-        return "満潮と重なると津波が高くなるため厳重警戒。";
+        return "満潮と重なるとより高くなる。厳重警戒。";
     case 110:
-        return "満潮と重なると津波が高くなるため十分注意。";
+        return "満潮と重なるとより高くなる。十分注意。";
     case 111:
-        return "観測値より高い津波が到達しているおそれ。";
+        return "観測値より高い津波が到達のおそれ。";
     case 112:
-        return "今後、津波がさらに高くなるおそれ。";
+        return "津波がさらに高くなるおそれ。";
     case 113:
-        return "沖合観測から推定される沿岸では既に到達と推定。";
+        return "沖合観測に基づく沿岸では既に到達と推定。";
     case 114:
-        return "観測開始から最大波まで数時間以上かかる場合あり。";
+        return "最大波まで数時間以上かかる場合あり。";
     case 115:
-        return "沖合の観測値のため、沿岸ではさらに高くなります。";
+        return "沖合観測値のため沿岸ではさらに高くなる。";
     case 121:
-        return "＜大津波警報＞甚大被害が発生。直ちに避難、解除まで離れない。津波は繰り返し襲来。";
+        return "＜大津波警報＞甚大被害発生。直ちに避難、解除まで離れない。繰り返し襲来。";
     case 122:
-        return "＜津波警報＞被害が発生。直ちに高台等へ避難、解除まで離れない。津波は繰り返し襲来。";
+        return "＜津波警報＞被害発生。直ちに高台等へ避難、解除まで離れない。繰り返し襲来。";
     case 123:
-        return "＜津波注意報＞海・海岸は危険。直ちに海から上がり離れ、解除まで入水・接近禁止。";
+        return "＜津波注意報＞海・海岸は危険。直ちに海から離れ、解除まで入水・接近禁止。";
     case 124:
         return "＜津波予報＞若干の海面変動予想（被害の心配なし）。";
     case 131:
         return "直ちに避難、解除まで離れない。到達予想より数時間後に最大となる場合あり。";
     case 132:
         return "場所により予想より高い津波のおそれ。";
+    case 141:
+        return "東日本大震災クラスの津波が襲来。";
     case 142:
         return "沖合の高波観測で大津波・津波警報へ切替。";
     case 143:
@@ -319,7 +325,7 @@ const char *dcrComment(uint32_t code, char *unknownBuffer, size_t unknownBufferS
     case 148:
         return "沖合の高波観測で津波の高さ予想を更新。";
     case 149:
-        return "直ちに避難してください。";
+        return "直ちに避難。";
     case 150:
         return "南海トラフ地震臨時情報を発表中。";
     case 201:
@@ -328,6 +334,10 @@ const char *dcrComment(uint32_t code, char *unknownBuffer, size_t unknownBufferS
         return "津波警報・注意報を発表中。";
     case 212:
         return "日本沿岸で若干の海面変動のおそれ（被害の心配なし）。";
+    case 213:
+        return "海面変動が続く見込み。海水浴・磯釣り等に注意。";
+    case 214:
+        return "海面変動が続く見込み。磯釣り等に注意。";
     case 215:
         return "津波の心配なし。";
     case 216:
@@ -353,7 +363,7 @@ const char *dcrComment(uint32_t code, char *unknownBuffer, size_t unknownBufferS
     case 229:
         return "日本への津波有無を調査中。";
     case 230:
-        return "日本への津波の影響なし。";
+        return "日本への津波影響なし。";
     case 241:
         return "緊急地震速報を発表中。";
     case 242:
@@ -364,6 +374,10 @@ const char *dcrComment(uint32_t code, char *unknownBuffer, size_t unknownBufferS
         return "緊急地震速報を発表中（震度1以上未観測）。";
     case 245:
         return "緊急地震速報を発表したが強い揺れは未観測。";
+    case 256:
+        return "震源要素を訂正。";
+    case 500:
+        return "その他の防災上の留意事項。";
     default:
         if (const char *name = dcrName(DcrCode::NotificationOnDisasterPrevention, code, nullptr))
             return name;
@@ -390,7 +404,7 @@ bool appendDcrComments(DcrChat &chat, const uint8_t *frame, bool warningEnded)
         return false;
     for (unsigned i = 0; i < 3; ++i) {
         const char *comment = comments[i];
-        if (!comment || (evacuation && std::strcmp(comment, "直ちに避難してください。") == 0) ||
+        if (!comment || (evacuation && std::strcmp(comment, "直ちに避難。") == 0) ||
             (i > 0 && comments[0] && std::strcmp(comment, comments[0]) == 0) ||
             (i > 1 && comments[1] && std::strcmp(comment, comments[1]) == 0))
             continue;
@@ -710,15 +724,22 @@ bool appendDcrTsunami(DcrChat &chat, const uint8_t *frame, uint32_t hazard, time
             std::string text = group.key;
             for (const auto &region : group.regions)
                 text.append("\n").append(region);
-            if (!chat.appendTarget(text))
+            if (!chat.appendBlock(text, false, false, true))
                 return false;
         }
         return true;
     }
 
     const uint32_t potential = getBits(frame, 53, 3);
-    if (potential == 0) {
-        if (!chat.append("津波発生の可能性なし"))
+    static constexpr const char *potentialMessages[] = {
+        "津波の可能性なし。",
+        "広域で破壊的な津波のおそれ。",
+        "地域的に破壊的な津波のおそれ。",
+        "震源近傍で局地的な破壊的津波のおそれ。",
+        "局地的な破壊的津波の可能性はごく小。",
+    };
+    if (potential < std::size(potentialMessages)) {
+        if (!chat.appendBlock(potentialMessages[potential]))
             return false;
     } else if (!chat.append("津波発生可能性 %s", dcrCodeName(DcrCode::TsunamigenicPotential, potential).c_str())) {
         return false;
@@ -741,7 +762,7 @@ bool appendDcrTsunami(DcrChat &chat, const uint8_t *frame, uint32_t hazard, time
         std::string text = group.key;
         for (const auto &region : group.regions)
             text.append("\n").append(region);
-        if (!chat.appendTarget(text))
+        if (!chat.appendBlock(text, false, false, true))
             return false;
     }
     return true;
@@ -861,7 +882,7 @@ bool appendDcrAshFall(DcrChat &chat, const uint8_t *frame, time_t issued, bool c
         std::string text = group.heading;
         for (const auto &region : group.regions)
             text.append("\n").append(region);
-        if (!chat.appendTarget(text))
+        if (!chat.appendBlock(text, false, false, true))
             return false;
     }
     char activity[32];
@@ -1006,7 +1027,7 @@ bool appendDcrRegionalWarnings(DcrChat &chat, const uint8_t *frame, const DcrReg
         std::string text = heading;
         for (const auto &region : group.regions)
             text.append("\n").append(region);
-        if (!chat.appendTarget(text))
+        if (!chat.appendBlock(text, false, false, true))
             return false;
     }
     return true;
@@ -1023,7 +1044,7 @@ bool appendDcrTyphoon(DcrChat &chat, const uint8_t *frame, time_t issued)
         !chat.append("基準時刻 %s（%s）", event, referenceType.c_str()))
         return false;
     const uint32_t elapsed = getBits(frame, 80, 7);
-    if (elapsed && !chat.append("情報は基準時刻から%u時間後", static_cast<unsigned>(elapsed)))
+    if (elapsed && !chat.append("基準時刻から%u時間後", static_cast<unsigned>(elapsed)))
         return false;
     const uint32_t scaleCode = getBits(frame, 94, 4);
     const uint32_t intensityCode = getBits(frame, 98, 4);
@@ -1241,7 +1262,7 @@ bool formatDcrMessage(const uint8_t *frame, DecodedQzssMessages &messages)
         ok = cancelled ? chat.append("解除") : appendDcrTyphoon(chat, frame, issued);
         break;
     default:
-        ok = chat.append("この災害種別の詳細項目は未対応です。");
+        ok = chat.append("この災害種別の詳細項目は未対応。");
         break;
     }
     return ok && chat.finish();

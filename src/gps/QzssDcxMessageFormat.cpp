@@ -821,6 +821,82 @@ bool formatDcxInstruction(uint32_t code, char *text, size_t capacity)
     return true;
 }
 
+const char *conciseDcxInstruction(uint32_t code)
+{
+    switch (code) {
+    case 1:
+    case 127:
+    case 255:
+        return "直ちに命を守る最善の行動を。";
+    case 128:
+        return "ミサイル発射。建物内か地下へ避難。";
+    case 129:
+        return "ミサイル通過。不審物に近づかず警察・消防へ通報。";
+    case 130:
+        return "ミサイルは海に落下。不審物に注意。";
+    case 131:
+        return "ミサイルは日本へ飛来しない見込み。";
+    case 132:
+        return "周辺に落下のおそれ。直ちに建物内か地下へ避難。";
+    case 133:
+        return "ミサイル迎撃。破片落下のおそれ。屋内へ避難。";
+    case 134:
+        return "周辺にミサイル落下。続報に注意し屋内へ避難。";
+    case 135:
+        return "ミサイルは日本へ落下しない見込み。";
+    case 256:
+        return "その場で待機。";
+    case 257:
+        return "頑丈な建物内・下で待機。";
+    case 258:
+        return "3階以上で待機。";
+    case 259:
+        return "地下で待機。";
+    case 260:
+        return "山で待機。";
+    case 261:
+        return "水辺で待機。";
+    case 262:
+        return "化学物質を扱う建物で待機。";
+    case 263:
+        return "崖など崩れやすい場所で待機。";
+    case 512:
+        return "速やかに移動。";
+    case 513:
+        return "頑丈な建物内・下へ移動。";
+    case 514:
+        return "3階以上へ移動。";
+    case 515:
+        return "地下へ移動。";
+    case 516:
+        return "山へ移動。";
+    case 517:
+        return "水辺へ移動。";
+    case 518:
+        return "化学物質を扱う建物へ移動。";
+    case 519:
+        return "崖など崩れやすい場所へ移動。";
+    case 768:
+        return "接近禁止。";
+    case 769:
+        return "頑丈な建物内・下に接近禁止。";
+    case 770:
+        return "3階以上に接近禁止。";
+    case 771:
+        return "地下に接近禁止。";
+    case 772:
+        return "山に接近禁止。";
+    case 773:
+        return "水辺に接近禁止。";
+    case 774:
+        return "化学物質を扱う建物に接近禁止。";
+    case 775:
+        return "崖など崩れやすい場所に接近禁止。";
+    default:
+        return nullptr;
+    }
+}
+
 uint32_t dcxEllipseRadiusMilliKm(uint32_t code)
 {
     static constexpr uint32_t radiusMilliKm[] = {216,      292,      395,      535,      723,      978,      1322,     1788,
@@ -1056,12 +1132,16 @@ const DcxJAlertInstruction *dcxJAlertInstruction(uint32_t code)
     return code >= 128 && code <= 135 ? &instructions[code - 128] : nullptr;
 }
 
-bool appendDcxChatInstruction(DcrChat &chat, bool japan, uint32_t libraryVersion, uint32_t code)
+bool appendDcxChatInstruction(DcrChat &chat, bool japan, uint32_t library, uint32_t libraryVersion, uint32_t code)
 {
     if (!japan || !code || code == 126 || code == 136)
         return true;
     char text[144];
     if (libraryVersion == 0) {
+        if (library == 1) {
+            if (const char *instruction = conciseDcxInstruction(code))
+                return chat.appendInstruction(instruction);
+        }
         formatDcxInstruction(code, text, sizeof(text));
     } else {
         std::snprintf(text, sizeof(text), "コード %u", static_cast<unsigned>(code));
@@ -1157,6 +1237,7 @@ bool formatDcxChatMessage(const uint8_t *frame, DecodedQzssMessages &messages)
     const uint32_t onsetMinute = getBits(frame, 50, 14);
     const uint32_t duration = getBits(frame, 64, 2);
     const uint32_t code = getBits(frame, 70, 10);
+    const uint32_t library = getBits(frame, 66, 1);
     const uint32_t libraryVersion = getBits(frame, 67, 3);
     const bool japan = country == 111;
     const bool jAlert = japan && (provider == 2 || provider == 3);
@@ -1183,17 +1264,17 @@ bool formatDcxChatMessage(const uint8_t *frame, DecodedQzssMessages &messages)
     header.append(hazardText);
     DcrChat chat(messages, header, {}, status, hazardText, true);
 
-    if (!appendDcxChatInstruction(chat, japan, libraryVersion, code))
+    if (!appendDcxChatInstruction(chat, japan, library, libraryVersion, code))
         return false;
 
     const uint32_t extraArea = getBits64(frame, 163, 49);
     const bool hasAdditionalArea = local && extraArea != 0;
     if (hasAdditionalArea &&
-        !chat.append(getBit(frame, 162) ? "追加範囲へ移動" : "追加範囲から離れる"))
+        !chat.append(getBit(frame, 162) ? "追加範囲へ移動。" : "追加範囲から離れる。"))
         return false;
 
     if (!japan || provider < 1 || provider > 4) {
-        if (!chat.append("対象範囲は未対応形式です（国コード %u／配信元コード %u）。元電文を確認してください。",
+        if (!chat.append("対象範囲は未対応（国コード %u／配信元 %u）。元電文を確認。",
                          static_cast<unsigned>(country), static_cast<unsigned>(provider)))
             return false;
     }
@@ -1201,7 +1282,7 @@ bool formatDcxChatMessage(const uint8_t *frame, DecodedQzssMessages &messages)
     const bool hasMainArea = japan && provider >= 1 && provider <= 4 && !jAlert && getBits64(frame, 80, 49) != 0;
     const uint32_t setting = getBits(frame, 129, 2);
     if (hasMainArea && setting != 0 &&
-        !chat.append("楕円補正コード %u は未対応のため、中心座標は基本値です。", static_cast<unsigned>(setting)))
+        !chat.append("楕円補正コード %u は未対応（中心座標は基本値）。", static_cast<unsigned>(setting)))
         return false;
     if (japan && provider >= 1 && provider <= 4 && !appendDcxChatTarget(chat, frame, japan, jAlert, hasMainArea))
         return false;

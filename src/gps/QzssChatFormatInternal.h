@@ -147,6 +147,15 @@ class DcrChat
                     current = next;
                     previousTarget = item.target;
                     previousInstruction = item.instruction;
+                } else if (const size_t cut = item.target && current.size() + separator.size() < room
+                                                  ? targetRegionSplit(item.text, room - current.size() - separator.size())
+                                                  : 0) {
+                    bodies.push_back(current + separator + item.text.substr(0, cut));
+                    current.clear();
+                    item.text.erase(0, cut);
+                    queue.push_front(std::move(item));
+                    previousTarget = false;
+                    previousInstruction = false;
                 } else if (!current.empty()) {
                     bodies.push_back(std::move(current));
                     current.clear();
@@ -205,6 +214,19 @@ class DcrChat
     }
 
   private:
+    static size_t targetRegionSplit(std::string_view text, size_t room)
+    {
+        constexpr std::string_view separator = "・";
+        size_t cut = 0;
+        for (size_t at = text.find(separator); at != text.npos; at = text.find(separator, cut)) {
+            const size_t end = at + separator.size();
+            if (end > room || end == text.size())
+                break;
+            cut = end;
+        }
+        return cut;
+    }
+
     static bool isBoundary(std::string_view character, bool allowNakaguro)
     {
         return character == "／" || character == "　" || character == " " || (allowNakaguro && character == "・");
@@ -289,9 +311,9 @@ class DcrChat
                 size_t previous = cut - 1;
                 while (previous && (static_cast<uint8_t>(text[previous]) & 0xC0) == 0x80)
                     --previous;
+                if (!previous)
+                    break;
                 cut = previous;
-                if (!cut)
-                    return {};
             }
             chunks.emplace_back(text.substr(0, cut));
             text.remove_prefix(cut);
