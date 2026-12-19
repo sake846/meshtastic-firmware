@@ -1145,21 +1145,31 @@ void serviceMuiMessageScreenWake()
         return;
     }
 
+    auto *display = driver->getDisplay();
     if (muiMessageWakeRequested.exchange(false, std::memory_order_acq_rel)) {
-        if (!muiMessageWakeActive || driver->getScreenTimeout() != MUI_MESSAGE_SCREEN_TIMEOUT_MS / 1000)
-            muiMessagePreviousScreenTimeout = driver->getScreenTimeout();
-        muiMessageWakeStartedAt = Time::getMillis();
-        muiMessageWakeActive = true;
-        driver->setScreenTimeout(MUI_MESSAGE_SCREEN_TIMEOUT_MS / 1000);
-        if (auto *display = driver->getDisplay())
+        const bool wasPowersaving = driver->isPowersaving();
+        // Preserve the normal idle timeout when a message arrives while the display is already on.
+        if (wasPowersaving) {
+            if (!muiMessageWakeActive || driver->getScreenTimeout() != MUI_MESSAGE_SCREEN_TIMEOUT_MS / 1000)
+                muiMessagePreviousScreenTimeout = driver->getScreenTimeout();
+            muiMessageWakeStartedAt = Time::getMillis();
+            muiMessageWakeActive = true;
+            driver->setScreenTimeout(MUI_MESSAGE_SCREEN_TIMEOUT_MS / 1000);
+        } else {
+            if (muiMessageWakeActive && driver->getScreenTimeout() == MUI_MESSAGE_SCREEN_TIMEOUT_MS / 1000)
+                driver->setScreenTimeout(muiMessagePreviousScreenTimeout);
+            muiMessageWakeActive = false;
+        }
+        if (display)
             lv_display_trigger_activity(display);
-        deviceScreen->forceWakeup();
+        if (wasPowersaving)
+            deviceScreen->forceWakeup();
     }
 
-    auto *display = driver->getDisplay();
     const bool userActive = display && lv_display_get_inactive_time(display) < MUI_MESSAGE_SCREEN_TIMEOUT_MS;
-    if (muiMessageWakeActive && Throttle::hasElapsed(muiMessageWakeStartedAt, MUI_MESSAGE_SCREEN_TIMEOUT_MS) &&
-        (driver->isPowersaving() || userActive)) {
+    // Restoring the longer timeout while asleep makes the driver wake itself again.
+    if (muiMessageWakeActive && Throttle::hasElapsed(muiMessageWakeStartedAt, MUI_MESSAGE_SCREEN_TIMEOUT_MS) && userActive &&
+        !driver->isPowersaving()) {
         if (driver->getScreenTimeout() == MUI_MESSAGE_SCREEN_TIMEOUT_MS / 1000)
             driver->setScreenTimeout(muiMessagePreviousScreenTimeout);
         muiMessageWakeActive = false;

@@ -41,10 +41,11 @@ ProcessMessage TextMessageModule::handleReceived(const meshtastic_MeshPacket &mp
             auto *display = screen ? screen->getDisplayDevice() : nullptr;
             graphics::MessageRenderer::handleNewMessage(display, *sm, mp);
         })
-    // Alerts bypass channel mute while still following the configured screen-wake policy.
-    if (shouldWakeOnReceivedMessage() && (!isMutedForPacket(mp) || MeshService::isAlertPayload(mp))) {
-        powerFSM.trigger(EVENT_RECEIVED_MSG);
+    // MUI's explicit wake setting is independent of the standard screen-wake policy.
+    if (!isMutedForPacket(mp) || MeshService::isAlertPayload(mp)) {
         graphics::showMuiScreenForReceivedMessage();
+        if (shouldWakeOnReceivedMessage())
+            powerFSM.trigger(EVENT_RECEIVED_MSG);
     }
 
     // Notify any observers (e.g. external modules that care about packets)

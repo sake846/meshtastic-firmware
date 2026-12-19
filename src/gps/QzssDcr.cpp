@@ -3765,11 +3765,11 @@ void cancelMatchingReport(uint64_t id)
 
 void wakeScreenForAlert(uint8_t channel)
 {
-    if (shouldWakeOnReceivedMessage() &&
-        (channel >= channelFile.channels_count || !channels.getByIndex(channel).settings.module_settings.is_muted)) {
+    if (channel < channelFile.channels_count && channels.getByIndex(channel).settings.module_settings.is_muted)
+        return;
+    graphics::showMuiScreenForReceivedMessage();
+    if (shouldWakeOnReceivedMessage())
         powerFSM.trigger(EVENT_RECEIVED_MSG);
-        graphics::showMuiScreenForReceivedMessage();
-    }
 }
 
 void publishIncoming(const IncomingReport &incoming)
