@@ -1,7 +1,9 @@
 #if HAS_TFT
 
 #include "SPILock.h"
+#include "UptimeClock.h"
 #include "sleep.h"
+#include <ctime>
 
 #include "api/PacketAPI.h"
 #include "comms/PacketClient.h"
@@ -14,7 +16,6 @@
 #include "input/TLoraPagerKeyboard.h"
 #include "mesh/NodeDB.h"
 #include "motion/AccelerometerThread.h"
-#include <atomic>
 extern AccelerometerThread *accelerometerThread;
 
 static uint8_t getPagerKeyboardBacklightBrightness()
@@ -41,53 +42,11 @@ static void storePagerKeyboardBacklightBrightness()
 #endif
 #include "util/ISpiLock.h"
 
-#if defined(HAS_QZSS_DCR) || defined(T_LORA_PAGER)
-#include "generated/ui_320x240/screens.h"
-#include "lvgl.h"
-#endif
 #if defined(HAS_QZSS_DCR)
 #include "gps/QzssDcr.h"
-#include "mesh/Throttle.h"
-#include "UptimeClock.h"
-#include <atomic>
 #if defined(T_DECK) || defined(T_LORA_PAGER)
 #include "gps/GPS.h"
 #endif
-#endif
-
-#if defined(T_LORA_PAGER)
-static void updatePagerSettingsSliderStyle()
-{
-    constexpr size_t panelCount = 3;
-    lv_obj_t *panels[panelCount] = {objects.settings_brightness_panel, objects.settings_screen_timeout_panel,
-                                    objects.settings_alert_buzzer_panel};
-    static bool applied[panelCount] = {};
-    for (size_t i = 0; i < panelCount; ++i) {
-        if (applied[i] || !panels[i] || !lv_obj_is_visible(panels[i]))
-            continue;
-        lv_obj_tree_walk(
-            panels[i],
-            [](lv_obj_t *obj, void *) {
-                if (lv_obj_check_type(obj, &lv_slider_class)) {
-                    constexpr int knobDiameter = 22;
-                    constexpr int trackHeight = 10;
-                    constexpr int trackInset = (knobDiameter - trackHeight) / 2;
-                    // The flex row clips its children, so keep the knob inside the row.
-                    lv_obj_set_height(obj, knobDiameter);
-                    lv_obj_set_style_transform_height(obj, -trackInset, LV_PART_MAIN);
-                    lv_obj_set_style_pad_all(obj, 0, LV_PART_KNOB);
-                    lv_obj_set_style_radius(obj, LV_RADIUS_CIRCLE, LV_PART_KNOB);
-
-                    const lv_color_t focusColor = lv_color_hex(0x00e5ff);
-                    for (lv_style_selector_t state : {LV_STATE_FOCUSED, LV_STATE_FOCUS_KEY})
-                        lv_obj_set_style_border_color(obj, focusColor, LV_PART_INDICATOR | state);
-                }
-                return LV_OBJ_TREE_WALK_NEXT;
-            },
-            nullptr);
-        applied[i] = true;
-    }
-}
 #endif
 
 #ifdef ARCH_PORTDUINO
@@ -307,38 +266,30 @@ class IndicatorRemoteFS : public IRemoteFS
 
 DeviceScreen *deviceScreen = nullptr;
 
+static uint32_t resolveMuiPacketRxTime(const meshtastic_MeshPacket &packet)
+{
+    if (packet.has_rx_time)
+        return packet.rx_time;
+
+    const uint32_t nowUptime = Time::getUptimeSecs();
+    const std::time_t now = std::time(nullptr);
+    if (!packet.rx_time || packet.rx_time > nowUptime || now < static_cast<std::time_t>(nowUptime - packet.rx_time))
+        return 0;
+    return static_cast<uint32_t>(now - (nowUptime - packet.rx_time));
+}
+
 #if defined(T_LORA_PAGER)
 namespace graphics
 {
-namespace
-{
-std::atomic<bool> muiScreenSleeping{false};
-std::atomic<bool> muiMotionWakeRequested{false};
-}
-
 bool isMuiScreenSleeping()
 {
-    return muiScreenSleeping.load();
+    return deviceScreen && deviceScreen->isDisplaySleeping();
 }
 
 void wakeMuiScreenForMotion()
 {
-    muiMotionWakeRequested.store(true);
-}
-
-void serviceMuiMotionWakeRequest()
-{
-    const bool active = config.display.displaymode == meshtastic_Config_DisplayConfig_DisplayMode_COLOR;
-    if (muiMotionWakeRequested.exchange(false) && active) {
-        deviceScreen->cancelMessageDisplayWake();
-        deviceScreen->forceWakeup();
-    }
-}
-
-void updateMuiScreenSleepState()
-{
-    const auto driver = deviceScreen->getDisplayDriver();
-    muiScreenSleeping.store(driver && driver->isPowersaving());
+    if (deviceScreen && config.display.displaymode == meshtastic_Config_DisplayConfig_DisplayMode_COLOR)
+        deviceScreen->wakeDisplayForMotion();
 }
 } // namespace graphics
 #endif
@@ -510,9 +461,6 @@ namespace graphics
 {
 namespace
 {
-constexpr uint32_t MUI_MESSAGE_SCREEN_TIMEOUT_MS = 5 * 1000;
-std::atomic<bool> muiMessageWakeRequested{false};
-
 QzssSettingsUiState readQzssSettingsUiState(void *)
 {
     return {QzssDcr::isEnabled(), QzssDcr::isForwardingEnabled(), QzssDcr::isWakeOnMessageEnabled()};
@@ -528,18 +476,47 @@ bool saveQzssSettingsUiState(void *, const QzssSettingsUiState &settings)
            QzssDcr::isWakeOnMessageEnabled() == settings.wakeOnMessageEnabled;
 }
 
-#if defined(T_DECK) || defined(T_LORA_PAGER)
-uint32_t qzssM10ResetStartedAtMs = 0;
+void setQzssReceptionUiEnabled(void *, bool enabled)
+{
+    QzssDcr::setReceptionEnabled(enabled);
+}
 
+QzssReceptionUiState readQzssReceptionUiStatus(void *)
+{
+    QzssReceptionUiState state{};
+    state.m10Detected = QzssDcr::isUbloxM10Detected();
+    if (state.m10Detected && QzssDcr::isEnabled()) {
+        QzssDcr::SatelliteStatus satellites[QzssDcr::MAX_QZSS_SATELLITES] = {};
+        state.hasSatelliteReport = QzssDcr::getSatelliteStatus(satellites, state.satelliteCount);
+        state.hasCapturedSatellite =
+            QzssDcr::getCapturedSatellite(state.capturedSatelliteId, &state.capturedAgeSeconds);
+    }
+    return state;
+}
+
+uint8_t getQzssSatelliteIdForNode(void *, uint32_t nodeNum)
+{
+    if (nodeNum <= QzssDcr::MICHIBIKI_NODE_NUM_BASE ||
+        nodeNum > QzssDcr::MICHIBIKI_NODE_NUM_BASE + QzssDcr::MAX_QZSS_SATELLITES)
+        return 0;
+    return static_cast<uint8_t>(nodeNum - QzssDcr::MICHIBIKI_NODE_NUM_BASE);
+}
+
+bool readQzssSatelliteUiStatus(void *, uint8_t svId, QzssSatelliteUiState &state)
+{
+    QzssDcr::SatelliteReceptionStatus status{};
+    if (!QzssDcr::getSatelliteReceptionStatus(svId, status))
+        return false;
+    state = {status.cno, status.messageType, status.lastL1SAgeSeconds, status.hasL1S};
+    return true;
+}
+
+#if defined(T_DECK) || defined(T_LORA_PAGER)
 bool requestQzssM10ResetUi(void *)
 {
     const bool requested = gps && gps->requestM10Reset();
     const auto status = gps ? gps->getM10ResetStatus() : GPS::M10ResetStatus::Unavailable;
-    if (requested || status == GPS::M10ResetStatus::Requested || status == GPS::M10ResetStatus::Running) {
-        qzssM10ResetStartedAtMs = Time::getMillis();
-        return true;
-    }
-    return false;
+    return requested || status == GPS::M10ResetStatus::Requested || status == GPS::M10ResetStatus::Running;
 }
 
 QzssM10ResetUiStatus readQzssM10ResetUiStatus(void *, uint32_t *detectedBaud)
@@ -552,8 +529,7 @@ QzssM10ResetUiStatus readQzssM10ResetUiStatus(void *, uint32_t *detectedBaud)
     switch (gps->getM10ResetStatus()) {
     case GPS::M10ResetStatus::Requested:
     case GPS::M10ResetStatus::Running:
-        return Throttle::hasElapsed(qzssM10ResetStartedAtMs, 25000) ? QzssM10ResetUiStatus::TimedOut
-                                                                   : QzssM10ResetUiStatus::Searching;
+        return QzssM10ResetUiStatus::Searching;
     case GPS::M10ResetStatus::Complete:
         return QzssM10ResetUiStatus::Complete;
     case GPS::M10ResetStatus::NotFound:
@@ -574,6 +550,10 @@ void configureQzssSettingsUi()
     QzssSettingsUiCallbacks callbacks{};
     callbacks.read = readQzssSettingsUiState;
     callbacks.save = saveQzssSettingsUiState;
+    callbacks.setReceptionEnabled = setQzssReceptionUiEnabled;
+    callbacks.readReceptionStatus = readQzssReceptionUiStatus;
+    callbacks.satelliteIdForNode = getQzssSatelliteIdForNode;
+    callbacks.readSatelliteStatus = readQzssSatelliteUiStatus;
 #if defined(T_DECK) || defined(T_LORA_PAGER)
     callbacks.requestM10Reset = requestQzssM10ResetUi;
     callbacks.readM10ResetStatus = readQzssM10ResetUiStatus;
@@ -583,24 +563,15 @@ void configureQzssSettingsUi()
 }
 void serviceMuiScreenWakeRequest()
 {
-    if (!deviceScreen)
-        return;
-
-    if (config.display.displaymode != meshtastic_Config_DisplayConfig_DisplayMode_COLOR) {
-        muiMessageWakeRequested.store(false, std::memory_order_release);
+    if (deviceScreen && config.display.displaymode != meshtastic_Config_DisplayConfig_DisplayMode_COLOR)
         deviceScreen->cancelMessageDisplayWake();
-        return;
-    }
-
-    if (muiMessageWakeRequested.exchange(false, std::memory_order_acq_rel))
-        deviceScreen->wakeDisplayForMessage(MUI_MESSAGE_SCREEN_TIMEOUT_MS);
 }
 
 void showMuiScreenForReceivedMessage()
 {
-    if (QzssDcr::isWakeOnMessageEnabled() &&
+    if (deviceScreen && QzssDcr::isWakeOnMessageEnabled() &&
         config.display.displaymode == meshtastic_Config_DisplayConfig_DisplayMode_COLOR)
-        muiMessageWakeRequested.store(true, std::memory_order_release);
+        deviceScreen->wakeDisplayForMessage();
 }
 } // namespace graphics
 #endif
@@ -609,18 +580,9 @@ void tft_task_handler(void *param = nullptr)
 {
     while (true) {
         // No lock held here on purpose - device-ui guards its own SPI access.
-#if defined(T_LORA_PAGER)
-        graphics::serviceMuiMotionWakeRequest();
-#endif
         deviceScreen->task_handler();
-#if defined(T_LORA_PAGER)
-        graphics::updateMuiScreenSleepState();
-#endif
 #if defined(HAS_QZSS_DCR)
         graphics::serviceMuiScreenWakeRequest();
-#endif
-#if defined(T_LORA_PAGER)
-        updatePagerSettingsSliderStyle();
 #endif
 
         deviceScreen->sleep();
@@ -650,7 +612,7 @@ void tftSetup(void)
 #ifndef ARCH_PORTDUINO
     deviceScreen = &DeviceScreen::create(reentrantSpiLock);
     PacketAPI::create(PacketServer::init());
-    deviceScreen->init(new PacketClient);
+    deviceScreen->init(new PacketClient(resolveMuiPacketRxTime));
 #else
     if (portduino_config.displayPanel != no_screen) {
         DisplayDriverConfig displayConfig;
@@ -729,7 +691,7 @@ void tftSetup(void)
         }
         deviceScreen = &DeviceScreen::create(&displayConfig, &reentrantSpiLock);
         PacketAPI::create(PacketServer::init());
-        deviceScreen->init(new PacketClient);
+        deviceScreen->init(new PacketClient(resolveMuiPacketRxTime));
     } else {
         LOG_INFO("Running without TFT display");
     }
