@@ -75,6 +75,7 @@ void BHI260APSensor::processGravityVector(float x, float y, float z)
         referenceGravity[2] = z;
         hasTiltReference = true;
         hasTiltGestureStart = false;
+        lastTiltReferenceUpdateMs = Time::getMillis();
         peakTiltDegrees = 0.0f;
         if (!hadReference)
             LOG_DEBUG("BHI260AP tilt wake reference captured");
@@ -84,7 +85,16 @@ void BHI260APSensor::processGravityVector(float x, float y, float z)
     constexpr float MIN_TILT_DEGREES = 60.0f;
     constexpr float RETURN_DEGREES = 30.0f;
     constexpr uint32_t MAX_TILT_RETURN_MS = 3000;
+    constexpr uint32_t TILT_REFERENCE_REFRESH_MS = 10000;
     constexpr float RADIANS_TO_DEGREES = 57.2957795f;
+    if (!hasTiltGestureStart && Throttle::hasElapsed(lastTiltReferenceUpdateMs, TILT_REFERENCE_REFRESH_MS)) {
+        referenceGravity[0] = x;
+        referenceGravity[1] = y;
+        referenceGravity[2] = z;
+        lastTiltReferenceUpdateMs = Time::getMillis();
+        peakTiltDegrees = 0.0f;
+        return;
+    }
     const float fromReference = referenceGravity[0] * x + referenceGravity[1] * y + referenceGravity[2] * z;
     const float tiltDegrees = acosf(fmaxf(-1.0f, fminf(1.0f, fromReference))) * RADIANS_TO_DEGREES;
     peakTiltDegrees = fmaxf(peakTiltDegrees, tiltDegrees);
@@ -96,6 +106,7 @@ void BHI260APSensor::processGravityVector(float x, float y, float z)
         referenceGravity[0] = x;
         referenceGravity[1] = y;
         referenceGravity[2] = z;
+        lastTiltReferenceUpdateMs = Time::getMillis();
         hasTiltGestureStart = false;
         peakTiltDegrees = 0.0f;
         return;

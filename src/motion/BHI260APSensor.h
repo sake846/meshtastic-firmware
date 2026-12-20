@@ -26,6 +26,7 @@ class BHI260APSensor : public MotionSensor
     float referenceGravity[3] = {};
     float peakTiltDegrees = 0.0f;
     uint32_t tiltGestureStartedMs = 0;
+    uint32_t lastTiltReferenceUpdateMs = 0;
     uint32_t lastTiltStatusLogMs = 0;
     uint32_t lastTiltPollLogMs = 0;
     uint32_t gravityCallbackCount = 0;
