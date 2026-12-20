@@ -93,7 +93,7 @@ inline void appendQzssCompactRegionLine(std::string &result, std::string_view li
                 result.append("・\n");
                 lineCharacters = 0;
             } else {
-                result.push_back('・');
+                result.append("・");
                 ++lineCharacters;
             }
         }
