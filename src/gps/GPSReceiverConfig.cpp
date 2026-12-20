@@ -228,7 +228,7 @@ bool GPS::respondsAsM10()
 #if defined(HAS_QZSS_DCR)
 int32_t GPS::processQzssReceiverConfig()
 {
-    if (qzssDcrConfigPending.load() && supportsL1sReception() && didSerialInit && _serial_gps &&
+    if (qzssDcrConfigPending.load() && supportsL1sReception() && isGpsSerialInitialized() && _serial_gps &&
         config.position.gps_mode == meshtastic_Config_PositionConfig_GpsMode_ENABLED) {
         const bool qzssReceptionEnabled = QzssDcr::isEnabled();
 #if defined(ARCH_ESP32)

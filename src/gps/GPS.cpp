@@ -150,6 +150,13 @@ static uint32_t t1000eLastDebugRequestMs;
 /// only init that port once.
 static bool didSerialInit;
 
+#if defined(HAS_QZSS_DCR)
+bool GPS::isGpsSerialInitialized() const
+{
+    return didSerialInit;
+}
+#endif
+
 static struct uBloxGnssModelInfo {
     char swVersion[30];
     char hwVersion[10];

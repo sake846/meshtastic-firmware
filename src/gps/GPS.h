@@ -338,6 +338,7 @@ class GPS : private concurrency::OSThread
 #endif
 
 #if defined(HAS_QZSS_DCR)
+    bool isGpsSerialInitialized() const;
     bool isL1sReceptionActive() const;
     bool configureAt6668Qzss(bool enabled);
     bool detectAt6668L1s();
