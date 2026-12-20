@@ -549,6 +549,7 @@ QzssM10ResetUiStatus readQzssM10ResetUiStatus(void *, uint32_t *detectedBaud)
     return QzssM10ResetUiStatus::Unavailable;
 }
 #endif
+}
 
 void configureQzssSettingsUi()
 {
@@ -568,7 +569,6 @@ void configureQzssSettingsUi()
     callbacks.readM10ResetStatus = readQzssM10ResetUiStatus;
 #endif
     deviceScreen->setQzssSettingsUiCallbacks(callbacks);
-}
 }
 void serviceMuiScreenWakeRequest()
 {
@@ -708,7 +708,7 @@ void tftSetup(void)
 
     if (deviceScreen) {
 #if defined(HAS_QZSS_DCR)
-        configureQzssSettingsUi();
+        graphics::configureQzssSettingsUi();
 #endif
 #if defined(T_LORA_PAGER)
         if (auto *displayDriver = deviceScreen->getDisplayDriver()) {
