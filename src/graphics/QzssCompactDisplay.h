@@ -61,6 +61,52 @@ inline bool isQzssCompactRegionLine(std::string_view line)
 }
 #endif
 
+#if defined(HAS_QZSS_DCR)
+#if defined(T_LORA_PAGER)
+inline constexpr size_t QZSS_COMPACT_REGION_LINE_CHARACTERS = 24;
+#elif defined(T_DECK)
+inline constexpr size_t QZSS_COMPACT_REGION_LINE_CHARACTERS = 16;
+#else
+inline constexpr size_t QZSS_COMPACT_REGION_LINE_CHARACTERS = 16;
+#endif
+
+inline size_t qzssCompactCharacterCount(std::string_view text)
+{
+    size_t count = 0;
+    for (const unsigned char byte : text) {
+        if ((byte & 0xC0) != 0x80)
+            ++count;
+    }
+    return count;
+}
+
+inline void appendQzssCompactRegionLine(std::string &result, std::string_view line,
+                                        size_t &lineCharacters, bool separatorBefore)
+{
+    bool needsSeparator = separatorBefore;
+    while (true) {
+        const size_t separator = line.find("・");
+        const auto regionName = line.substr(0, separator);
+        const size_t nameCharacters = qzssCompactCharacterCount(regionName);
+        if (needsSeparator) {
+            if (lineCharacters && lineCharacters + 1 + nameCharacters > QZSS_COMPACT_REGION_LINE_CHARACTERS) {
+                result.append("・\n");
+                lineCharacters = 0;
+            } else {
+                result.push_back('・');
+                ++lineCharacters;
+            }
+        }
+        result.append(regionName);
+        lineCharacters += nameCharacters;
+        if (separator == line.npos)
+            break;
+        line.remove_prefix(separator + std::string_view("・").size());
+        needsSeparator = true;
+    }
+}
+#endif
+
 inline std::string formatQzssDisplayMessage(std::string_view packet)
 {
 #if defined(HAS_QZSS_DCR)
@@ -83,13 +129,19 @@ inline std::string formatQzssDisplayMessage(std::string_view packet)
                 } else {
                     bool previousRegion = false;
                     bool firstLineInSection = true;
+                    size_t regionLineCharacters = 0;
                     while (true) {
                         const size_t end = section.find('\n');
                         const auto line = section.substr(0, end);
                         const bool region = isQzssCompactRegionLine(line);
-                        if (!firstLineInSection)
-                            result.append(previousRegion && region ? "・" : "\n");
-                        result.append(line);
+                        if (!firstLineInSection && !(previousRegion && region)) {
+                            result.push_back('\n');
+                            regionLineCharacters = 0;
+                        }
+                        if (region)
+                            appendQzssCompactRegionLine(result, line, regionLineCharacters, previousRegion);
+                        else
+                            result.append(line);
                         firstLineInSection = false;
                         previousRegion = region;
                         if (end == section.npos)
