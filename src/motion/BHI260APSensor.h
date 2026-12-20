@@ -21,9 +21,11 @@ class BHI260APSensor : public MotionSensor
 #ifdef T_LORA_PAGER
     bool tiltWakeReady = false;
     bool hasTiltReference = false;
+    bool hasTiltGestureStart = false;
     bool gravityCallbackReady = false;
     float referenceGravity[3] = {};
     float peakTiltDegrees = 0.0f;
+    uint32_t tiltGestureStartedMs = 0;
     uint32_t lastTiltStatusLogMs = 0;
     uint32_t lastTiltPollLogMs = 0;
     uint32_t gravityCallbackCount = 0;

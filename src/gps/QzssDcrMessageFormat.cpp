@@ -1120,10 +1120,10 @@ const char *dcrChatTitle(uint32_t hazard)
     case 6: return "北西太平洋津波情報";
     case 8: return "火山情報";
     case 9: return "降灰予報";
-    case 10: return "気象警報";
+    case 10: return "気象情報";
     case 11: return "洪水情報";
     case 12: return "台風情報";
-    case 14: return "海上警報";
+    case 14: return "海洋情報";
     default: return nullptr;
     }
 }

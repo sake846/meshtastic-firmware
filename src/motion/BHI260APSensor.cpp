@@ -63,6 +63,7 @@ void BHI260APSensor::processGravityVector(float x, float y, float z)
 
     if (!config.display.wake_on_tap_or_motion || (!muiActive && !screen) || !tiltWakeReady) {
         hasTiltReference = false;
+        hasTiltGestureStart = false;
         peakTiltDegrees = 0.0f;
         return;
     }
@@ -73,6 +74,7 @@ void BHI260APSensor::processGravityVector(float x, float y, float z)
         referenceGravity[1] = y;
         referenceGravity[2] = z;
         hasTiltReference = true;
+        hasTiltGestureStart = false;
         peakTiltDegrees = 0.0f;
         if (!hadReference)
             LOG_DEBUG("BHI260AP tilt wake reference captured");
@@ -81,14 +83,28 @@ void BHI260APSensor::processGravityVector(float x, float y, float z)
 
     constexpr float MIN_TILT_DEGREES = 60.0f;
     constexpr float RETURN_DEGREES = 30.0f;
+    constexpr uint32_t MAX_TILT_RETURN_MS = 3000;
     constexpr float RADIANS_TO_DEGREES = 57.2957795f;
     const float fromReference = referenceGravity[0] * x + referenceGravity[1] * y + referenceGravity[2] * z;
     const float tiltDegrees = acosf(fmaxf(-1.0f, fminf(1.0f, fromReference))) * RADIANS_TO_DEGREES;
     peakTiltDegrees = fmaxf(peakTiltDegrees, tiltDegrees);
+    if (!hasTiltGestureStart && peakTiltDegrees >= MIN_TILT_DEGREES) {
+        tiltGestureStartedMs = Time::getMillis();
+        hasTiltGestureStart = true;
+    }
+    if (hasTiltGestureStart && Throttle::hasElapsed(tiltGestureStartedMs, MAX_TILT_RETURN_MS + 1)) {
+        referenceGravity[0] = x;
+        referenceGravity[1] = y;
+        referenceGravity[2] = z;
+        hasTiltGestureStart = false;
+        peakTiltDegrees = 0.0f;
+        return;
+    }
     if (peakTiltDegrees >= MIN_TILT_DEGREES && peakTiltDegrees - tiltDegrees >= RETURN_DEGREES) {
         LOG_INFO("BHI260AP tilt wake triggered (peak=%d deg, returned=%d deg)", static_cast<int>(peakTiltDegrees),
                  static_cast<int>(peakTiltDegrees - tiltDegrees));
         hasTiltReference = false;
+        hasTiltGestureStart = false;
         peakTiltDegrees = 0.0f;
         if (muiActive)
             graphics::wakeMuiScreenForMotion();
@@ -102,6 +118,7 @@ void BHI260APSensor::setTiltWakeEnabled(bool enabled)
     sensor.removeResultEvent(gravityVector, onGravityVector);
     gravityCallbackReady = false;
     hasTiltReference = false;
+    hasTiltGestureStart = false;
     peakTiltDegrees = 0.0f;
 
     if (!enabled) {
