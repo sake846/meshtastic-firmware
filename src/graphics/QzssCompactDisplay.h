@@ -63,9 +63,9 @@ inline bool isQzssCompactRegionLine(std::string_view line)
 
 #if defined(HAS_QZSS_DCR)
 #if defined(T_LORA_PAGER)
-inline constexpr size_t QZSS_COMPACT_REGION_LINE_CHARACTERS = 24;
+inline constexpr size_t QZSS_COMPACT_REGION_LINE_CHARACTERS = 23;
 #elif defined(T_DECK)
-inline constexpr size_t QZSS_COMPACT_REGION_LINE_CHARACTERS = 16;
+inline constexpr size_t QZSS_COMPACT_REGION_LINE_CHARACTERS = 15;
 #else
 inline constexpr size_t QZSS_COMPACT_REGION_LINE_CHARACTERS = 16;
 #endif
