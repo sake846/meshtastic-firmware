@@ -84,7 +84,7 @@ void BHI260APSensor::processGravityVector(float x, float y, float z)
 
     constexpr float MIN_TILT_DEGREES = 60.0f;
     constexpr float RETURN_DEGREES = 30.0f;
-    constexpr uint32_t MAX_TILT_RETURN_MS = 3000;
+    constexpr uint32_t MAX_TILT_RETURN_MS = 2000;
     constexpr uint32_t TILT_REFERENCE_REFRESH_MS = 10000;
     constexpr float RADIANS_TO_DEGREES = 57.2957795f;
     if (!hasTiltGestureStart && Throttle::hasElapsed(lastTiltReferenceUpdateMs, TILT_REFERENCE_REFRESH_MS)) {
