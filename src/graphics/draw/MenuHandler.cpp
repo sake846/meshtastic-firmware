@@ -190,7 +190,12 @@ uint8_t test_count = 0;
 void menuHandler::loraMenu()
 {
     static const char *optionsArray[] = {
-        "Back",    "Device Role", "Radio Preset", "Frequency Slot", "LoRa Region", "Transmit Enabled",
+        "Back",    "Device Role", "Radio Preset", "Frequency Slot", "LoRa Region",
+#if defined(USERPREFS_LORA_TX_DISABLED) && USERPREFS_LORA_TX_DISABLED
+        "Transmit Disabled",
+#else
+        "Transmit Enabled",
+#endif
 #if HAS_LORA_FEM
         "FEM LNA",
 #endif
@@ -336,10 +341,12 @@ static void applyLoraRegion(meshtastic_Config_LoRaConfig_RegionCode region, bool
     if (gps != nullptr && !gps->isEnabled() && config.position.gps_mode == meshtastic_Config_PositionConfig_GpsMode_ENABLED)
         gps->enable();
 #endif
+#if !defined(USERPREFS_LORA_TX_DISABLED) || !USERPREFS_LORA_TX_DISABLED
     if (config.lora.region != meshtastic_Config_LoRaConfig_RegionCode_UNSET && !config.lora.tx_enabled && !owner.is_licensed) {
         LOG_WARN("Setting config.lora.tx_enabled to true");
         config.lora.tx_enabled = true;
     }
+#endif
     service->reloadConfig(changes);
 }
 
@@ -640,13 +647,23 @@ void menuHandler::radioPresetPicker()
 
 void menuHandler::txEnabledMenu()
 {
+#if defined(USERPREFS_LORA_TX_DISABLED) && USERPREFS_LORA_TX_DISABLED
+    static const char *optionsArray[] = {"Back", "Disabled"};
+    enum optionsNumbers { Back = 0, Disabled = 1 };
+#else
     static const char *optionsArray[] = {"Back", "Enabled", "Disabled"};
     enum optionsNumbers { Back = 0, Enabled = 1, Disabled = 2 };
+#endif
     BannerOverlayOptions bannerOptions;
     bannerOptions.message = "Transmit Enabled";
     bannerOptions.optionsArrayPtr = optionsArray;
+#if defined(USERPREFS_LORA_TX_DISABLED) && USERPREFS_LORA_TX_DISABLED
+    bannerOptions.optionsCount = 2;
+    bannerOptions.InitialSelected = Disabled;
+#else
     bannerOptions.optionsCount = 3;
     bannerOptions.InitialSelected = config.lora.tx_enabled ? Enabled : Disabled;
+#endif
     bannerOptions.bannerCallback = [](int selected) -> void {
         // -1 is the timeout/dismiss case; treat it like Back so we never write
         // config.
@@ -655,11 +672,15 @@ void menuHandler::txEnabledMenu()
             screen->runNow();
             return;
         }
+#if defined(USERPREFS_LORA_TX_DISABLED) && USERPREFS_LORA_TX_DISABLED
+        return;
+#else
         bool wanted = (selected == Enabled);
         if (config.lora.tx_enabled == wanted)
             return;
         config.lora.tx_enabled = wanted;
         service->reloadConfig(SEGMENT_CONFIG);
+#endif
     };
     screen->showOverlayBanner(bannerOptions);
 }

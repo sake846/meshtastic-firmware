@@ -359,7 +359,11 @@ static void applyLoRaRegion(meshtastic_Config_LoRaConfig_RegionCode region)
     }
 #endif
 
+#if defined(USERPREFS_LORA_TX_DISABLED) && USERPREFS_LORA_TX_DISABLED
+    config.lora.tx_enabled = false;
+#else
     config.lora.tx_enabled = true;
+#endif
 
     initRegion();
 
