@@ -209,7 +209,8 @@ time_t findDcrEventEpoch(time_t reportEpoch, unsigned day, unsigned hour, unsign
 
 std::string dcrCodeName(DcrCode table, uint64_t code)
 {
-    if (const char *name = dcrName(table, code, nullptr))
+    char scratch[32];
+    if (const char *name = QzssDcrCodeTables::lookup(table, code, scratch, sizeof(scratch)))
         return name;
     return "コード " + std::to_string(code);
 }
@@ -491,11 +492,8 @@ bool appendDcrEarthquake(DcrChat &chat, const uint8_t *frame, uint32_t hazard, t
         const std::string epicenter = dcrCodeName(DcrCode::EpicenterAndHypocenter, getBits(frame, 112, 10));
         const uint32_t magnitudeCode = getBits(frame, 105, 7);
         const uint32_t depthCode = getBits(frame, 96, 9);
-        const char *magnitudeValue = dcrName(DcrCode::EewMagnitude, magnitudeCode, nullptr);
-        const char *depthValue = dcrName(DcrCode::DepthOfHypocenter, depthCode, nullptr);
-        const std::string magnitude = magnitudeValue ? std::string("M") + magnitudeValue
-                                                     : "Mコード " + std::to_string(magnitudeCode);
-        const std::string depth = depthValue ? depthValue : "コード " + std::to_string(depthCode);
+        const std::string magnitude = "M" + dcrCodeName(DcrCode::EewMagnitude, magnitudeCode);
+        const std::string depth = dcrCodeName(DcrCode::DepthOfHypocenter, depthCode);
         if (!chat.append("震源 %s", epicenter.c_str()) ||
             !chat.append("規模 %s / 深さ %s", magnitude.c_str(), depth.c_str()))
             return false;
@@ -616,11 +614,8 @@ bool appendDcrEarthquake(DcrChat &chat, const uint8_t *frame, uint32_t hazard, t
     const std::string epicenter = dcrCodeName(DcrCode::EpicenterAndHypocenter, epicenterCode);
     const uint32_t magnitudeCode = getBits(frame, 105, 7);
     const uint32_t depthCode = getBits(frame, 96, 9);
-    const char *magnitudeValue = dcrName(DcrCode::HypocenterMagnitude, magnitudeCode, nullptr);
-    const char *depthValue = dcrName(DcrCode::DepthOfHypocenter, depthCode, nullptr);
-    const std::string magnitude = magnitudeValue ? std::string("M") + magnitudeValue
-                                                 : "Mコード " + std::to_string(magnitudeCode);
-    const std::string depth = depthValue ? depthValue : "コード " + std::to_string(depthCode);
+    const std::string magnitude = "M" + dcrCodeName(DcrCode::HypocenterMagnitude, magnitudeCode);
+    const std::string depth = dcrCodeName(DcrCode::DepthOfHypocenter, depthCode);
     if (!chat.append("震源 %s", epicenter.c_str()) ||
         !chat.append("規模 %s / 深さ %s", magnitude.c_str(), depth.c_str()))
         return false;
@@ -856,10 +851,9 @@ bool appendDcrAshFall(DcrChat &chat, const uint8_t *frame, time_t issued, bool c
         const char *regionName = dcrName(DcrCode::LocalGovernment, region, nullptr);
         const std::string name = regionName ? regionName : "コード " + std::to_string(region);
         const unsigned hours = getBits(frame, bit, 3);
-        const char *elapsedText = dcrName(DcrCode::ExpectedAshFallTime, hours, nullptr);
+        const std::string elapsed = dcrCodeName(DcrCode::ExpectedAshFallTime, hours);
         const unsigned warningCode = getBits(frame, bit + 3, 3);
         const char *warningText = dcrName(DcrCode::AshFallWarningCode, warningCode, nullptr);
-        const std::string elapsed = elapsedText ? elapsedText : "コード " + std::to_string(hours);
         const std::string warning = warningText ? warningText : "コード " + std::to_string(warningCode);
         forecasts.push_back({std::string("🌋 ") + elapsed + "後 " + warning, name});
     }
