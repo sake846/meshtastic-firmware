@@ -43,6 +43,7 @@ static void storePagerKeyboardBacklightBrightness()
 #include "util/ISpiLock.h"
 
 #if defined(HAS_QZSS_DCR)
+#include "mesh/NodeDB.h"
 #include "gps/QzssDcr.h"
 #include "graphics/QzssCompactDisplay.h"
 #include "graphics/QzssChatDisplay.h"
