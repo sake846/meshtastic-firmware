@@ -11,10 +11,10 @@ Use this skill for the LilyGO T-Deck Plus target in the Meshtastic firmware chec
 
 - Read AGENTS.md and .github/copilot-instructions.md before source changes. Before building, run `git status --short --branch`, inspect the complete firmware diff, and commit all reviewed changes that belong to this build. Run `trunk fmt` before committing and stage only reviewed paths. Leave unrelated changes untouched; if unrelated or unexplained dirty paths remain, stop and report them rather than building from an ambiguous tree. Never stash or discard user work. Record the firmware commit used for the build.
 - The MUI source is the sibling checkout `..\meshtastic-device-ui`. Check its status and `git rev-parse HEAD`. Read that checkout's agent instructions before source changes. Commit reviewed UI changes that belong to this build before resolving the dependency; if unrelated or unexplained dirty paths remain, stop and report them. Do not build from uncommitted UI changes. Record and report the resulting full UI commit SHA.
-- Build MUI from that local UI checkout, even when the latest local commit has not been pushed. Keep the tracked `platformio.ini` pin portable: create a temporary copy beside it, replace only the `meshtastic-device-ui` archive URL in `[device-ui_base]` with a PlatformIO local-folder spec (`file:///` plus the resolved UI path with `/` separators), store the temporary config path in `$projectConfig`, and pass it with `pio run --project-conf $projectConfig`. Remove the temporary config in a `finally` block. Clear only `.pio/libdeps/t-deck-tft/meshtastic-device-ui` before the build so PlatformIO installs the selected local source instead of reusing a stale copy. Do not commit the temporary config or a machine-specific path.
+- Run `./bin/use-local-device-ui.ps1` from the firmware root after committing. It exports the exact local UI commit to an archive under `.pio/` and selects it for both TFT environments in `.pio/device-ui-local.ini`. Use the SHA printed by the script for the build record.
 - Include the short UI commit in the archive directory name, for example `<sanitized-branch>-<firmware-short>-ui-<ui-short>`, so the artifact identifies both source commits.
 - Use the t-deck-tft environment from variants/esp32s3/t-deck/platformio.ini. It builds the 320x240 TFT target with MUI.
-- From the repository root, run `pio run --project-conf <temp-file> -e t-deck-tft` and confirm PlatformIO reports SUCCESS.
+- From the repository root, run `pio run -e t-deck-tft` and confirm PlatformIO reports SUCCESS.
 
 - Confirm the generated manifest under .pio/build/t-deck-tft names platformioTarget t-deck-tft and has_mui true. The firmware binary is firmware-t-deck-tft-*.bin in that directory.
 - Do not flash unless the user explicitly asks.
@@ -33,7 +33,7 @@ Only use this if the first build fails while extracting a deeply nested ESP32 fr
     }
     $env:PYTHONUTF8 = '1'
     $env:PYTHONIOENCODING = 'utf-8'
-    python -m platformio run --project-conf $projectConfig -e t-deck-tft
+    python -m platformio run -e t-deck-tft
 
 If X: is occupied, choose another unused letter and use it consistently. Keep the mapping while using PlatformIO packages under that core.
 

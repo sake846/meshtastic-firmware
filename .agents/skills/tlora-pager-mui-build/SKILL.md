@@ -16,14 +16,14 @@ Use this skill only in the Meshtastic firmware checkout when the requested targe
 ## Use the latest local UI commit
 
 - The MUI source is the sibling checkout `..\meshtastic-device-ui`. Check its status and `git rev-parse HEAD`. Read that checkout's agent instructions before source changes. Commit reviewed UI changes that belong to this build before resolving the dependency; if unrelated or unexplained dirty paths remain, stop and report them. Do not build from uncommitted UI changes. Record and report the resulting full UI commit SHA.
-- Build from that local UI checkout, including commits that have not been pushed. Keep tracked `platformio.ini` portable: create a temporary copy beside it, replace only the `meshtastic-device-ui` archive URL in `[device-ui_base]` with a PlatformIO local-folder spec (`file:///` plus the resolved UI path with `/` separators), store its path in `$projectConfig`, and pass it with `pio run --project-conf $projectConfig`. Remove the temporary config in a `finally` block. Clear only `.pio/libdeps/tlora-pager-tft/meshtastic-device-ui` before the build so PlatformIO installs the selected local source instead of reusing a stale copy. Do not commit the temporary config or a machine-specific path.
+- Run `./bin/use-local-device-ui.ps1` from the firmware root after committing. It exports the exact local UI commit to an archive under `.pio/` and selects it for both TFT environments in `.pio/device-ui-local.ini`. Use the SHA printed by the script for the build record.
 - Include the short UI commit in the archive directory name, for example `<sanitized-branch>-<firmware-short>-ui-<ui-short>`, so the artifact identifies both source commits.
 
 ## Build and verify
 
-Run `pio run --project-conf <temp-file> -e tlora-pager-tft` from the firmware repository root.
+Run `pio run -e tlora-pager-tft` from the firmware repository root.
 
-If `pio` is not on `PATH`, use `python -m platformio run --project-conf $projectConfig -e tlora-pager-tft` with the environment setup described in [Windows PlatformIO notes](references/windows-pio.md).
+If `pio` is not on `PATH`, use `python -m platformio run -e tlora-pager-tft` with the environment setup described in [Windows PlatformIO notes](references/windows-pio.md).
 
 Confirm the build ends with `[SUCCESS]`. Read the newest `.mt.json` manifest under `.pio/build/tlora-pager-tft/` and select the firmware file whose `part_name` is `app0`. Verify the manifest reports MCU `esp32s3`, app0 offset `0x10000`, and that the app binary contains `Switch to MUI`. Do not select the `.factory.bin` for a normal app update.
 
@@ -96,5 +96,5 @@ Confirm output contains `Hash of data verified.` and `Hard resetting via RTS pin
 ## Build errors
 
 - For Windows PlatformIO cache-lock, serial-port permission, or Python encoding failures, read [Windows PlatformIO notes](references/windows-pio.md).
-- Fix MUI source errors in the `meshtastic-device-ui` repository/branch and pin that exact commit in the firmware `lib_deps`. Never patch the cached source under `.pio/libdeps`.
+- Fix MUI source errors in the `meshtastic-device-ui` repository and rerun the local UI setup after committing. Never patch the cached source under `.pio/libdeps`.
 - Keep firmware-specific workarounds in the firmware checkout's tracked variant scripts. Do not edit generated files under `.pio/libdeps` as a persistent fix.
