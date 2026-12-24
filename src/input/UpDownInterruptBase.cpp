@@ -1,6 +1,9 @@
 #include "UpDownInterruptBase.h"
 #include "UptimeClock.h"
 #include "configuration.h"
+#ifdef ARCH_ESP32
+#include "sleep.h"
+#endif
 
 UpDownInterruptBase::UpDownInterruptBase(const char *name) : concurrency::OSThread(name)
 {
@@ -15,6 +18,9 @@ void UpDownInterruptBase::init(uint8_t pinDown, uint8_t pinUp, uint8_t pinPress,
     this->_pinDown = pinDown;
     this->_pinUp = pinUp;
     this->_pinPress = pinPress;
+    this->_onIntDown = onIntDown;
+    this->_onIntUp = onIntUp;
+    this->_onIntPress = onIntPress;
     this->_eventDown = eventDown;
     this->_eventUp = eventUp;
     this->_eventPressed = eventPressed;
@@ -31,21 +37,70 @@ void UpDownInterruptBase::init(uint8_t pinDown, uint8_t pinUp, uint8_t pinPress,
 
     if (!isRAK || pinPress != 0) {
         pinMode(pinPress, INPUT_PULLUP);
-        attachInterrupt(pinPress, onIntPress, FALLING);
     }
     if (!isRAK || this->_pinDown != 0) {
         pinMode(this->_pinDown, INPUT_PULLUP);
-        attachInterrupt(this->_pinDown, onIntDown, FALLING);
     }
     if (!isRAK || this->_pinUp != 0) {
         pinMode(this->_pinUp, INPUT_PULLUP);
-        attachInterrupt(this->_pinUp, onIntUp, FALLING);
     }
+    attachInterrupts();
+
+#ifdef ARCH_ESP32
+    lsObserver.observe(&notifyLightSleep);
+    lsEndObserver.observe(&notifyLightSleepEnd);
+#endif
 
     LOG_DEBUG("Up/down/press GPIO initialized (%d, %d, %d)", this->_pinUp, this->_pinDown, pinPress);
 
     this->setInterval(20);
 }
+
+void UpDownInterruptBase::detachInterrupts()
+{
+#ifdef RAK_4631
+    if (_pinPress != 0)
+#endif
+        detachInterrupt(_pinPress);
+#ifdef RAK_4631
+    if (_pinDown != 0)
+#endif
+        detachInterrupt(_pinDown);
+#ifdef RAK_4631
+    if (_pinUp != 0)
+#endif
+        detachInterrupt(_pinUp);
+}
+
+void UpDownInterruptBase::attachInterrupts()
+{
+#ifdef RAK_4631
+    if (_pinPress != 0)
+#endif
+        attachInterrupt(_pinPress, _onIntPress, FALLING);
+#ifdef RAK_4631
+    if (_pinDown != 0)
+#endif
+        attachInterrupt(_pinDown, _onIntDown, FALLING);
+#ifdef RAK_4631
+    if (_pinUp != 0)
+#endif
+        attachInterrupt(_pinUp, _onIntUp, FALLING);
+}
+
+#ifdef ARCH_ESP32
+int UpDownInterruptBase::beforeLightSleep(void *unused)
+{
+    detachInterrupts();
+    return 0;
+}
+
+int UpDownInterruptBase::afterLightSleep(esp_sleep_wakeup_cause_t cause)
+{
+    attachInterrupts();
+    return 0;
+}
+#endif
 
 int32_t UpDownInterruptBase::runOnce()
 {

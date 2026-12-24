@@ -5,12 +5,16 @@
 #include "main.h"
 #include "mesh/Throttle.h"
 
-#include <algorithm>
 #include <Preferences.h>
+#include <algorithm>
 #include <freertos/FreeRTOS.h>
 #include <freertos/task.h>
 
 #include <atomic>
+
+#if ESP_ARDUINO_VERSION >= ESP_ARDUINO_VERSION_VAL(3, 0, 0)
+#include <driver/ledc.h>
+#endif
 
 #ifndef LEDC_BACKLIGHT_CHANNEL
 #define LEDC_BACKLIGHT_CHANNEL 4
@@ -50,8 +54,7 @@ void storeKeyboardBacklightTask(void *)
 void startKeyboardBacklightStoreTask()
 {
     if (!keyboardBacklightStoreTask) {
-        if (xTaskCreate(storeKeyboardBacklightTask, "kbLightSave", 4096, nullptr, 1, &keyboardBacklightStoreTask) !=
-            pdPASS) {
+        if (xTaskCreate(storeKeyboardBacklightTask, "kbLightSave", 4096, nullptr, 1, &keyboardBacklightStoreTask) != pdPASS) {
             keyboardBacklightStoreTask = nullptr;
             LOG_WARN("Failed to start keyboard backlight settings task");
         }
@@ -80,7 +83,8 @@ bool initializeKeyboardBacklightPwm()
     digitalWrite(KB_BL_PIN, LOW);
 
 #if ESP_ARDUINO_VERSION >= ESP_ARDUINO_VERSION_VAL(3, 0, 0)
-    keyboardBacklightPwmAttached = ledcAttach(KB_BL_PIN, LEDC_BACKLIGHT_FREQ, LEDC_BACKLIGHT_BIT_WIDTH);
+    keyboardBacklightPwmAttached =
+        ledcAttachChannel(KB_BL_PIN, LEDC_BACKLIGHT_FREQ, LEDC_BACKLIGHT_BIT_WIDTH, LEDC_BACKLIGHT_CHANNEL);
 #else
     ledcSetup(LEDC_BACKLIGHT_CHANNEL, LEDC_BACKLIGHT_FREQ, LEDC_BACKLIGHT_BIT_WIDTH);
     ledcAttachPin(KB_BL_PIN, LEDC_BACKLIGHT_CHANNEL);
@@ -117,6 +121,28 @@ void pagerKeyboardBacklightSetBrightness(uint8_t brightness)
     const uint8_t clamped = std::min<uint8_t>(brightness, 100);
     keyboardBacklightBrightness.store(clamped);
     writeKeyboardBacklight(clamped);
+}
+
+void pagerKeyboardBacklightSetLightSleepKeepAlive(bool enabled)
+{
+#if ESP_ARDUINO_VERSION >= ESP_ARDUINO_VERSION_VAL(3, 0, 0)
+    if (!initializeKeyboardBacklightPwm())
+        return;
+
+    ledc_channel_config_t channelConfig = {};
+    channelConfig.speed_mode = LEDC_LOW_SPEED_MODE;
+    channelConfig.channel = static_cast<ledc_channel_t>(LEDC_BACKLIGHT_CHANNEL);
+    channelConfig.intr_type = LEDC_INTR_DISABLE;
+    channelConfig.timer_sel = LEDC_TIMER_0;
+    channelConfig.gpio_num = KB_BL_PIN;
+    channelConfig.duty = ledc_get_duty(LEDC_LOW_SPEED_MODE, channelConfig.channel);
+    channelConfig.hpoint = 0;
+    channelConfig.sleep_mode = enabled ? LEDC_SLEEP_MODE_KEEP_ALIVE : LEDC_SLEEP_MODE_NO_ALIVE_NO_PD;
+    if (ledc_channel_config(&channelConfig) != ESP_OK)
+        LOG_WARN("Failed to set keyboard backlight light-sleep mode");
+#else
+    (void)enabled;
+#endif
 }
 
 void pagerKeyboardBacklightStoreBrightness()

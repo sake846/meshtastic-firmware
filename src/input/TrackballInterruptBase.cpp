@@ -2,6 +2,9 @@
 #include "Throttle.h"
 #include "UptimeClock.h"
 #include "configuration.h"
+#ifdef ARCH_ESP32
+#include "sleep.h"
+#endif
 
 extern bool osk_found;
 
@@ -54,6 +57,11 @@ void TrackballInterruptBase::init(uint8_t pinDown, uint8_t pinUp, uint8_t pinLef
     this->_pinLeft = pinLeft;
     this->_pinRight = pinRight;
     this->_pinPress = pinPress;
+    this->_onIntDown = onIntDown;
+    this->_onIntUp = onIntUp;
+    this->_onIntLeft = onIntLeft;
+    this->_onIntRight = onIntRight;
+    this->_onIntPress = onIntPress;
     this->_eventDown = eventDown;
     this->_eventUp = eventUp;
     this->_eventLeft = eventLeft;
@@ -63,24 +71,25 @@ void TrackballInterruptBase::init(uint8_t pinDown, uint8_t pinUp, uint8_t pinLef
 
     if (pinPress != 255) {
         pinMode(pinPress, INPUT_PULLUP);
-        attachInterrupt(pinPress, onIntPress, TB_DIRECTION);
     }
     if (this->_pinDown != 255) {
         pinMode(this->_pinDown, INPUT_PULLUP);
-        attachInterrupt(this->_pinDown, onIntDown, TB_DIRECTION);
     }
     if (this->_pinUp != 255) {
         pinMode(this->_pinUp, INPUT_PULLUP);
-        attachInterrupt(this->_pinUp, onIntUp, TB_DIRECTION);
     }
     if (this->_pinLeft != 255) {
         pinMode(this->_pinLeft, INPUT_PULLUP);
-        attachInterrupt(this->_pinLeft, onIntLeft, TB_DIRECTION);
     }
     if (this->_pinRight != 255) {
         pinMode(this->_pinRight, INPUT_PULLUP);
-        attachInterrupt(this->_pinRight, onIntRight, TB_DIRECTION);
     }
+    attachInterrupts();
+
+#ifdef ARCH_ESP32
+    lsObserver.observe(&notifyLightSleep);
+    lsEndObserver.observe(&notifyLightSleepEnd);
+#endif
 
     LOG_DEBUG("Trackball GPIO initialized - UP:%d DOWN:%d LEFT:%d RIGHT:%d PRESS:%d", this->_pinUp, this->_pinDown,
               this->_pinLeft, this->_pinRight, pinPress);
@@ -89,6 +98,48 @@ void TrackballInterruptBase::init(uint8_t pinDown, uint8_t pinUp, uint8_t pinLef
 #endif
     this->setInterval(100);
 }
+
+void TrackballInterruptBase::detachInterrupts()
+{
+    if (_pinPress != 255)
+        detachInterrupt(_pinPress);
+    if (_pinDown != 255)
+        detachInterrupt(_pinDown);
+    if (_pinUp != 255)
+        detachInterrupt(_pinUp);
+    if (_pinLeft != 255)
+        detachInterrupt(_pinLeft);
+    if (_pinRight != 255)
+        detachInterrupt(_pinRight);
+}
+
+void TrackballInterruptBase::attachInterrupts()
+{
+    if (_pinPress != 255)
+        attachInterrupt(_pinPress, _onIntPress, TB_DIRECTION);
+    if (_pinDown != 255)
+        attachInterrupt(_pinDown, _onIntDown, TB_DIRECTION);
+    if (_pinUp != 255)
+        attachInterrupt(_pinUp, _onIntUp, TB_DIRECTION);
+    if (_pinLeft != 255)
+        attachInterrupt(_pinLeft, _onIntLeft, TB_DIRECTION);
+    if (_pinRight != 255)
+        attachInterrupt(_pinRight, _onIntRight, TB_DIRECTION);
+}
+
+#ifdef ARCH_ESP32
+int TrackballInterruptBase::beforeLightSleep(void *unused)
+{
+    detachInterrupts();
+    return 0;
+}
+
+int TrackballInterruptBase::afterLightSleep(esp_sleep_wakeup_cause_t cause)
+{
+    attachInterrupts();
+    return 0;
+}
+#endif
 
 int32_t TrackballInterruptBase::runOnce()
 {

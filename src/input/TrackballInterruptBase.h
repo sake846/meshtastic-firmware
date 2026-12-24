@@ -24,6 +24,11 @@ class TrackballInterruptBase : public Observable<const InputEvent *>, public con
               input_broker_event eventUp, input_broker_event eventLeft, input_broker_event eventRight,
               input_broker_event eventPressed, input_broker_event eventPressedLong, void (*onIntDown)(), void (*onIntUp)(),
               void (*onIntLeft)(), void (*onIntRight)(), void (*onIntPress)());
+    // Disconnect and reconnect interrupts for light sleep
+#ifdef ARCH_ESP32
+    int beforeLightSleep(void *unused);
+    int afterLightSleep(esp_sleep_wakeup_cause_t cause);
+#endif
     void intPressHandler();
     void intDownHandler();
     void intUpHandler();
@@ -83,6 +88,21 @@ class TrackballInterruptBase : public Observable<const InputEvent *>, public con
     volatile uint32_t lastPressInterruptTime = 0;
     uint32_t pressIrqSeen = 0;
     bool longPressRepeatSent = false;
+    void (*_onIntDown)() = nullptr;
+    void (*_onIntUp)() = nullptr;
+    void (*_onIntLeft)() = nullptr;
+    void (*_onIntRight)() = nullptr;
+    void (*_onIntPress)() = nullptr;
+
+    void attachInterrupts();
+    void detachInterrupts();
+
+#ifdef ARCH_ESP32
+    CallbackObserver<TrackballInterruptBase, void *> lsObserver =
+        CallbackObserver<TrackballInterruptBase, void *>(this, &TrackballInterruptBase::beforeLightSleep);
+    CallbackObserver<TrackballInterruptBase, esp_sleep_wakeup_cause_t> lsEndObserver =
+        CallbackObserver<TrackballInterruptBase, esp_sleep_wakeup_cause_t>(this, &TrackballInterruptBase::afterLightSleep);
+#endif
 
 #if TB_THRESHOLD
     volatile uint8_t left_counter = 0;

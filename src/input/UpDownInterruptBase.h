@@ -24,6 +24,11 @@ class UpDownInterruptBase : public Observable<const InputEvent *>, public concur
     void intUpHandler();
 
     int32_t runOnce() override;
+    // Disconnect and reconnect interrupts for light sleep
+#ifdef ARCH_ESP32
+    int beforeLightSleep(void *unused);
+    int afterLightSleep(esp_sleep_wakeup_cause_t cause);
+#endif
 
   protected:
     enum UpDownInterruptBaseActionType {
@@ -55,6 +60,9 @@ class UpDownInterruptBase : public Observable<const InputEvent *>, public concur
     uint8_t _pinDown = 0;
     uint8_t _pinUp = 0;
     uint8_t _pinPress = 0;
+    void (*_onIntDown)() = nullptr;
+    void (*_onIntUp)() = nullptr;
+    void (*_onIntPress)() = nullptr;
     input_broker_event _eventDown = INPUT_BROKER_NONE;
     input_broker_event _eventUp = INPUT_BROKER_NONE;
     input_broker_event _eventPressed = INPUT_BROKER_NONE;
@@ -68,4 +76,14 @@ class UpDownInterruptBase : public Observable<const InputEvent *>, public concur
     unsigned long lastPressKeyTime = 0;
     unsigned long updownDebounceMs = 50;
     const unsigned long pressDebounceMs = 200;
+
+    void attachInterrupts();
+    void detachInterrupts();
+
+#ifdef ARCH_ESP32
+    CallbackObserver<UpDownInterruptBase, void *> lsObserver =
+        CallbackObserver<UpDownInterruptBase, void *>(this, &UpDownInterruptBase::beforeLightSleep);
+    CallbackObserver<UpDownInterruptBase, esp_sleep_wakeup_cause_t> lsEndObserver =
+        CallbackObserver<UpDownInterruptBase, esp_sleep_wakeup_cause_t>(this, &UpDownInterruptBase::afterLightSleep);
+#endif
 };
