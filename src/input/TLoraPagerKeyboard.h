@@ -3,7 +3,6 @@
 
 uint8_t pagerKeyboardBacklightGetBrightness();
 void pagerKeyboardBacklightSetBrightness(uint8_t brightness);
-void pagerKeyboardBacklightSetLightSleepKeepAlive(bool enabled);
 void pagerKeyboardBacklightStoreBrightness();
 bool pagerKeyboardBacklightIsEnabled();
 void pagerKeyboardBacklightSetEnabled(bool enabled);

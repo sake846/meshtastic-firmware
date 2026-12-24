@@ -14,10 +14,6 @@
 #include "detect/LoRaRadioType.h"
 #include "error.h"
 #include "input/ButtonHelper.h"
-#if defined(T_LORA_PAGER)
-#include "input/TLoraPagerKeyboard.h"
-#include "input/cardKbI2cImpl.h"
-#endif
 #include "main.h"
 #include "modules/StatusLEDModule.h"
 #include "sleep.h"
@@ -665,25 +661,7 @@ esp_sleep_wakeup_cause_t doLightSleep(uint64_t sleepMsec) // FIXME, use a more r
             LOG_WARN("LoRa IRQ stuck high, sleep with LoRa wake disarmed");
             disarmLoraWake();
         }
-#if defined(T_LORA_PAGER)
-        const bool hasPagerKeyboard = cardKbI2cImpl != nullptr;
-        const uint8_t savedBacklightBrightness = hasPagerKeyboard ? pagerKeyboardBacklightGetBrightness() : 0;
-        if (hasPagerKeyboard) {
-            if (savedBacklightBrightness == 0)
-                pagerKeyboardBacklightSetBrightness(50);
-            cardKbI2cImpl->toggleBacklight(true);
-            pagerKeyboardBacklightSetLightSleepKeepAlive(true);
-        }
-#endif
         res = esp_light_sleep_start();
-#if defined(T_LORA_PAGER)
-        if (hasPagerKeyboard) {
-            cardKbI2cImpl->toggleBacklight(false);
-            pagerKeyboardBacklightSetLightSleepKeepAlive(false);
-            if (savedBacklightBrightness == 0)
-                pagerKeyboardBacklightSetBrightness(0);
-        }
-#endif
     }
     if (res != ESP_OK) {
         LOG_ERROR("esp_light_sleep_start result %d", res);
