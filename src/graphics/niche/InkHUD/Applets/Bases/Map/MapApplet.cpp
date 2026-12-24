@@ -1,9 +1,11 @@
 #ifdef MESHTASTIC_INCLUDE_INKHUD
 
 #include "./MapApplet.h"
+#include "./JapanMapData.h"
 #include "./MapTile.h"
 #include "./MapTileUtils.h"
 #include "./SDMapTiles.h"
+#include "./SurroundingMapData.h"
 #include "WaypointStore.h"
 #include "WaypointUtils.h"
 
@@ -15,7 +17,6 @@ using namespace NicheGraphics;
 bool InkHUD::MapApplet::s_zoomLocked = false;
 int InkHUD::MapApplet::s_lockedZoom = -1;
 int InkHUD::MapApplet::s_lastRenderedZoom = -1;
-int InkHUD::MapApplet::s_autoFitZoom = -1;
 
 static bool usesGridTileLayout();
 static int gridTilesPerBlock();
@@ -212,8 +213,7 @@ void InkHUD::MapApplet::zoomOut()
     }
 
     if (!hasMapTiles()) {
-        int floor = (s_autoFitZoom >= 0) ? s_autoFitZoom : baseZoom;
-        if (baseZoom > floor) {
+        if (baseZoom > 0) {
             s_lockedZoom = baseZoom - 1;
             s_zoomLocked = true;
         } else {
@@ -246,7 +246,7 @@ bool InkHUD::MapApplet::canZoomOut() const
         return false;
     int ref = s_zoomLocked ? s_lockedZoom : s_lastRenderedZoom;
     if (!hasMapTiles())
-        return s_autoFitZoom >= 0 ? ref > s_autoFitZoom : false;
+        return ref > 0;
     for (int i = 0; i < tileMetadataZoomCount(); i++) {
         if (tileMetadataZoomAt(i) < ref)
             return true;
@@ -369,11 +369,11 @@ static int findEmbeddedTile(int zoom, int tx, int ty)
 // no tiles exist at exactly zoom (upsamples), enabling smooth zoom steps.
 void InkHUD::MapApplet::drawMapTileBackground(int zoom)
 {
-    if (!hasMapTiles() || metersToPx <= 0.0f)
+    if (metersToPx <= 0.0f)
         return;
 
     const float R = 6378137.0f;
-    const float latRad = latCenter * DEG_TO_RAD;
+    const float latRad = max(-85.0f, min(85.0f, latCenter)) * DEG_TO_RAD;
     const float mpp = (2.0f * M_PI * R / (256.0f * (float)(1 << zoom))) * cosf(latRad);
     const float worldPxPerScreenPx = 1.0f / (metersToPx * mpp);
 
@@ -392,7 +392,7 @@ void InkHUD::MapApplet::drawMapTileBackground(int zoom)
         }
     }
     if (tileZoom < 0)
-        return;
+        tileZoom = zoom;
 
     // Convert screen-pixel movement into tileZoom coordinate space.
     // When tileZoom < zoom, tile pixels are upsampled (each tile pixel covers >1 screen px).
@@ -419,9 +419,6 @@ void InkHUD::MapApplet::drawMapTileBackground(int zoom)
             const uint8_t *tile = embeddedTile >= 0 ? decodeSparseTile(embeddedTile) : nullptr;
             if (!tile && ::NicheGraphics::InkHUD::SDMapTiles::readTile(tileZoom, fileTx, ty, tileBuffer, sizeof(tileBuffer)))
                 tile = tileBuffer;
-            if (!tile)
-                continue;
-
             const float tileMinWx = worldTx * 256.0f;
             const float tileMaxWx = tileMinWx + 256.0f;
             const float tileMinWy = ty * 256.0f;
@@ -430,6 +427,57 @@ void InkHUD::MapApplet::drawMapTileBackground(int zoom)
             const int sxEnd = min(width() - 1, (int)ceilf(((tileMaxWx - gpxX) / tileWorldPx) + width() * 0.5f) - 1);
             const int syStart = max(0, (int)floorf(((tileMinWy - gpxY) / tileWorldPx) + height() * 0.5f));
             const int syEnd = min(height() - 1, (int)ceilf(((tileMaxWy - gpxY) / tileWorldPx) + height() * 0.5f) - 1);
+
+            if (!tile) {
+                // Public-domain japan-map prefectures and Natural Earth 50m surrounding coastlines.
+                const float worldSize = (float)tilesAtZoom * 256.0f;
+                const float west = (float)fileTx / tilesAtZoom * 360.0f - 180.0f;
+                const float east = (float)(fileTx + 1) / tilesAtZoom * 360.0f - 180.0f;
+                const float north = atanf(sinhf(M_PI * (1.0f - 2.0f * ty / tilesAtZoom))) / DEG_TO_RAD;
+                const float south = atanf(sinhf(M_PI * (1.0f - 2.0f * (ty + 1) / tilesAtZoom))) / DEG_TO_RAD;
+                auto project = [&](float lon, float lat, float &x, float &y) {
+                    const float s = sinf(lat * DEG_TO_RAD);
+                    x = (((lon + 180.0f) / 360.0f * worldSize) + (worldTx - fileTx) * 256.0f - gpxX) / tileWorldPx +
+                        width() * 0.5f;
+                    y = ((0.5f - logf((1.0f + s) / (1.0f - s)) / (4.0f * M_PI)) * worldSize - gpxY) / tileWorldPx +
+                        height() * 0.5f;
+                };
+                auto drawPaths = [&](const auto &points, const auto &rings) {
+                    for (const auto &ring : rings) {
+                        for (unsigned i = 1; i < ring.count; ++i) {
+                            float x0, y0, x1, y1;
+                            const auto &a = points[ring.start + i - 1];
+                            const auto &b = points[ring.start + i];
+                            if ((a.lon < west && b.lon < west) || (a.lon > east && b.lon > east) ||
+                                (a.lat < south && b.lat < south) || (a.lat > north && b.lat > north))
+                                continue;
+                            project(a.lon, a.lat, x0, y0);
+                            project(b.lon, b.lat, x1, y1);
+                            const float dx = x1 - x0, dy = y1 - y0;
+                            float lo = 0.0f, hi = 1.0f;
+                            auto clip = [&](float p, float q) {
+                                if (p == 0.0f)
+                                    return q >= 0.0f;
+                                const float t = q / p;
+                                if (p < 0.0f)
+                                    lo = max(lo, t);
+                                else
+                                    hi = min(hi, t);
+                                return lo <= hi;
+                            };
+                            if (clip(-dx, x0 - sxStart) && clip(dx, sxEnd - x0) && clip(-dy, y0 - syStart) &&
+                                clip(dy, syEnd - y0))
+                                drawLine((int16_t)(x0 + lo * dx), (int16_t)(y0 + lo * dy), (int16_t)(x0 + hi * dx),
+                                         (int16_t)(y0 + hi * dy), BLACK);
+                        }
+                    }
+                };
+                if (sxStart <= sxEnd && syStart <= syEnd) {
+                    drawPaths(JapanMapData::points, JapanMapData::rings);
+                    drawPaths(SurroundingMapData::points, SurroundingMapData::rings);
+                }
+                continue;
+            }
 
             for (int sy = syStart; sy <= syEnd; sy++) {
                 const int py = (int)(gpxY + (sy - height() * 0.5f) * tileWorldPx - tileMinWy);
@@ -466,7 +514,7 @@ void InkHUD::MapApplet::onRender(bool full)
     // Pick the highest zoom whose native scale fits all nodes (no downsampling, no dither noise).
     {
         const float R = 6378137.0f;
-        const float latRad = latCenter * DEG_TO_RAD;
+        const float latRad = max(-85.0f, min(85.0f, latCenter)) * DEG_TO_RAD;
 
         // Collect unique zooms, sort descending (highest detail first)
         int zooms[16] = {};
@@ -492,17 +540,23 @@ void InkHUD::MapApplet::onRender(bool full)
             }
         }
 
-        int chosenZoom = (nzooms > 0) ? zooms[nzooms - 1] : 13; // fallback: widest zoom
-        float chosenMetersToPx = metersToPxFit;                 // fallback: fit-scale (may downsample)
+        int chosenZoom = (nzooms > 0) ? zooms[nzooms - 1] : 8;
+        float chosenMetersToPx = metersToPxFit; // fallback: fit-scale (may downsample)
+
+        if (nzooms == 0 && metersToPxFit > 0.0f) {
+            const float fitZoom = log2f(metersToPxFit * 2.0f * M_PI * R * cosf(latRad) / 256.0f);
+            chosenZoom = max(0, min(ZOOM_MAX_NO_TILES, (int)floorf(fitZoom)));
+        }
 
         if (s_zoomLocked && s_lockedZoom >= 0) {
             // Use locked zoom at native 1:1 scale - never zoom out for new nodes
             chosenZoom = s_lockedZoom;
             float mpp = (2.0f * M_PI * R / (256.0f * (float)(1 << chosenZoom))) * cosf(latRad);
             chosenMetersToPx = 1.0f / mpp;
-        } else if (((markers.empty() && waypointMarkers.empty()) || metersToPxFit <= 0.0f) && nzooms > 0) {
+        } else if ((markers.empty() && waypointMarkers.empty()) || metersToPxFit <= 0.0f) {
             // No spread to fit (own node only, or single remote node at map center). Use highest zoom at native scale.
-            chosenZoom = zooms[0];
+            if (nzooms > 0)
+                chosenZoom = zooms[0];
             float mpp = (2.0f * M_PI * R / (256.0f * (float)(1 << chosenZoom))) * cosf(latRad);
             chosenMetersToPx = 1.0f / mpp;
         } else {
@@ -518,8 +572,6 @@ void InkHUD::MapApplet::onRender(bool full)
             }
         }
 
-        if (!s_zoomLocked)
-            s_autoFitZoom = chosenZoom;
         metersToPx = chosenMetersToPx;
         s_lastRenderedZoom = chosenZoom;
         drawMapTileBackground(chosenZoom);
