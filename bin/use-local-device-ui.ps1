@@ -30,6 +30,11 @@ lib_deps =
 lib_deps =
   ${env:tlora-pager.lib_deps}
   {device-ui}
+
+[env:t-watch-ultra-tft]
+lib_deps =
+  ${env:t-watch-ultra.lib_deps}
+  {device-ui}
 '@
 [IO.File]::WriteAllText((Join-Path $pioDir 'device-ui-local.ini'), $config.Replace('{device-ui}', $package))
 Write-Output $uiCommit
