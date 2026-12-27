@@ -15,7 +15,7 @@
 
 </div>
 
-Meshtastic は、携帯回線やインターネットを使わず、LoRa 無線でメッセージや位置情報などをやり取りするファームウェアです。このフォークの `dev-qzss-l1s` ブランチでは、みちびきの災害・危機管理通報を受信する機能を追加し、LILYGO T-LoRa Pager の本体画面と物理キーでの操作を改良しています。
+Meshtastic は、携帯回線やインターネットを使わず、LoRa 無線でメッセージや位置情報などをやり取りするファームウェアです。このフォークでは、みちびきの災害・危機管理通報を受信する機能と、MUI 対応機種向けの操作改善を提供します。公開リリース 2.8.3.a698405 は 7 機種向けで、LoRa 送信を無効にしたビルドです。
 
 - [QZSS（みちびき）の災危通報](#qzssみちびきの災危通報) · [受信設定](#衛星から受信する) · [機種別の切り替え](#機種別の-dcr-受信と転送の切り替え) · [受信表示](#受信状態を確認する) · [LoRa 転送](#lora-で近くの端末に届ける) · [M10 の再検出](#m10-を検出できないとき)
 - [T-LoRa Pager の操作](#t-lora-pager-の操作) · [左右ペインの移動](#左右ペインを移動する) · [チャット](#チャットの閲覧と送信) · [地図](#地図を操作する)
@@ -34,6 +34,14 @@ Meshtastic は、携帯回線やインターネットを使わず、LoRa 無線�
 3. 空が開けた場所で受信を待ちます。Pager の MUI ではホーム画面の `M10` が水色になっていることも確認できます。GPS モードと L1S 受信が有効な間は、位置情報の更新間隔が空いても L1S の受信を続けます。
 4. **通報を読みます。** Pager では左メニューのグループ画面から `QZSS-DCR` を開きます。接続した Meshtastic アプリでも同名のチャットを確認できます。
 
+### 警報・注意報を地図で見る
+
+T-Deck Plus と T-LoRa Pager の MUI 版では、QZSS-DCR チャットで末尾に [地図] が付いたメッセージを選ぶと対象区域の地図を開けます。地図データを内蔵しているため、地図タイルやインターネット接続がなくても表示できます。
+
+同じ発表時刻の通報は直近 100 件の範囲でまとめて表示します。対象区域は枠線と薄い塗りで示し、発表時刻を表示します。現在地を取得できている場合は、現在地が画面内に収まる縮尺で表示します。市町村境界は表示しません。海洋情報では海岸線だけを表示し、日本以外の境界線は表示しません。
+
+地図画面には前後の対象と閉じるボタンがあります。T-Deck Plus では縦に並んだボタンを使います。Pager ではロータリーでボタンを選び、押し込みで実行します。Backspace または Fn を押しながらロータリーを押すと閉じます。直近 100 件より古いメッセージを開いた場合は、地図を集約していないことを「単独メッセージ」と表示します。
+
 ### 機種別の DCR 受信と転送の切り替え
 
 新規設定の初期値は L1S 受信、LoRa 転送ともにオンです。設定は端末に保存され、再起動後も維持されます。受信をオフにすると衛星からの通報の処理と転送が停止します。転送だけをオフにすると、衛星から受信した通報を端末と接続アプリで読めます。
@@ -41,7 +49,7 @@ Meshtastic は、携帯回線やインターネットを使わず、LoRa 無線�
 | 機種・画面                                                      | 操作                                                                                                                                                                                                                 |
 | --------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | T-LoRa Pager（MUI、`tlora-pager-tft`）                          | ホームで右ペインに移動し、GPS アイコンを選んでロータリーを短押しします。または `Settings` の `QZSS:` を選びます。`L1S Reception` と `LoRa Forwarding` をそれぞれ選んでオン・オフし、`Back` で閉じます。              |
-| T-Deck（MUI、`t-deck-tft`）                                     | ホームの GPS アイコン、または `Settings` の `QZSS:` から設定を開き、`L1S Reception` と `LoRa Forwarding` をそれぞれ切り替えます。`Back` で閉じます。                                                                 |
+| T-Deck Plus（MUI、`t-deck-tft`）                                | ホームの GPS アイコン、または `Settings` の `QZSS:` から設定を開き、`L1S Reception` と `LoRa Forwarding` をそれぞれ切り替えます。`Back` で閉じます。                                                                 |
 | T-Impulse Plus（`t-impulse-plus`）                              | GPS 画面でタッチボタンを長押しして `GPS Action` を開き、`QZSS` を選びます。`DCR: On/Off` と `FWD: On/Off` をそれぞれ選ぶと切り替わります。`Back` で戻ります。                                                        |
 | Cardputer Advanced（`m5stack-cardputer-adv`）など従来画面の端末 | 対応 GNSS を接続し、GPS 画面で選択操作を行って `GPS Action` → `QZSS` を開きます。`DCR: On/Off` と `FWD: On/Off` をそれぞれ選んで切り替えます。                                                                       |
 | Unit C6L（`m5stack-unitc6l`）など                               | 対応 GNSS と、従来画面のメニューを操作できるディスプレイ・入力装置が必要です。使用できる場合は GPS 画面の `GPS Action` → `QZSS` で切り替えます。画面や入力装置がない構成には、この設定を切り替える操作はありません。 |
@@ -71,6 +79,8 @@ Pager ではホーム画面の GPS 情報の下に、受信機、衛星数、直
 `M10` が水色で `QZSS:0` や `WAIT` が続くときは、`L1S Reception` がオンかを確認し、空が開けた場所で受信を待ちます。衛星番号と経過秒数が表示されてもチャットが空の場合は、通報が配信されていないか、すでに表示済みの通報を再受信した可能性があります。
 
 ### LoRa で近くの端末に届ける
+
+この節は LoRa 転送を有効にしたビルド向けです。公開リリース 2.8.3.a698405 は LoRa 送信を無効にしているため、設定にかかわらず他の端末へ転送しません。
 
 **受信と転送を行う端末**
 
@@ -103,7 +113,7 @@ Pager ではホーム画面の GPS 情報の下に、受信機、衛星数、直
 
 ## T-LoRa Pager の操作
 
-以下は `tlora-pager-tft` でビルドした MUI（Meshtastic UI）の操作です。画面左のアイコン列で画面を選び、右ペインでその画面の一覧や設定を操作します。このフォークでは、ロータリーで選択した項目が見えるよう、フォーカスの移動とスクロールを調整しています。
+以下は `tlora-pager-tft` でビルドした MUI（Meshtastic UI）の操作です。画面左のアイコン列で画面を選び、右ペインでその画面の一覧や設定を操作します。このフォークでは、ロータリーで選択した項目が見えるよう、フォーカスの移動とスクロールを調整しています。QZSS-DCR の対象メッセージには [地図] が付き、押すと警報・注意報地図を開きます。
 
 ### 左右ペインを移動する
 
@@ -134,6 +144,8 @@ Pager ではホーム画面の GPS 情報の下に、受信機、衛星数、直
 | チャンネルのチャット               | 左のグループ画面を開き、右ペインでチャンネル名を選んで短く押します。災危通報を読む場合は `QZSS-DCR` を選びます。               |
 | 以前の会話                         | 左のメッセージ画面を開き、右ペインの会話一覧からチャンネルまたは相手を選びます。                                               |
 | 特定の端末へのダイレクトメッセージ | 左のノード画面を開き、右ペインでメッセージを送れる相手を選んでロータリーを長押しします。短押しではノードの詳細を展開できます。 |
+
+MUI の通常のチャットメッセージを長押しすると、送信元のノード画面を開きます。QZSS-DCR の [地図] 付きメッセージは、押すと地図を開きます。
 
 1. 宛先やチャンネル名を画面上部で確認します。
 2. `Enter Text ...` の入力欄にフォーカスを合わせ、物理キーボードで本文を入力します。Backspace で手前の文字を消せます。
@@ -169,7 +181,7 @@ Pager ではホーム画面の GPS 情報の下に、受信機、衛星数、直
 
 自分の位置に地図を追従させたいときは、測位後に地図上の GPS ボタンを切り替えます。地図を自由に動かすときは追従をオフにします。
 
-背景地図をオフラインで表示するには、microSD カードに地図タイルを用意します。複数スタイル用のタイルは `/maps/<スタイル名>/` 以下のフォルダー構成を保って配置します。地図が空白なら、ホーム画面の SD カードアイコンでカードの認識を確認し、地図を縮小して収録範囲が表示されるか確かめます。 [Meshtastic UI の地図と SD カード](https://meshtastic.org/docs/configuration/device-uis/meshtasticui/#map)
+通常の地図で詳細な背景タイルをオフライン表示するには、microSD カードに地図タイルを用意します。複数スタイル用のタイルは `/maps/<スタイル名>/` 以下のフォルダー構成を保って配置します。タイルがない場合は内蔵フォールバック地図を表示します。地図が空白なら、ホーム画面の SD カードアイコンでカードの認識を確認し、地図を縮小して収録範囲が表示されるか確かめます。 [Meshtastic UI の地図と SD カード](https://meshtastic.org/docs/configuration/device-uis/meshtasticui/#map)
 
 ### スマートフォンで設定する
 
@@ -180,31 +192,36 @@ Pager ではホーム画面の GPS 情報の下に、受信機、衛星数、直
 
 ## ビルドと書き込み
 
-このフォークの機能を使うには、`dev-qzss-l1s` ブランチから対象機種向けにビルドしたファームウェアが必要です。ESP32 系の Pager と T-Deck には、[Web Flasher](https://sake846.github.io/meshtastic/) または PlatformIO で書き込めます。Web Flasher はファームウェアファイルを別途用意して使います。 [Meshtastic 公式ビルド手順](https://meshtastic.org/docs/development/firmware/build/)
+このフォークの機能を使うには、対象機種向けにビルドしたファームウェアが必要です。ESP32 系の Pager、T-Deck、T-Deck Pro、T-Watch には、[Web Flasher](https://sake846.github.io/meshtastic/) または PlatformIO で書き込めます。Web Flasher はファームウェアファイルを別途用意して使います。 [Meshtastic 公式ビルド手順](https://meshtastic.org/docs/development/firmware/build/)
 
-| 機種                       | PlatformIO 環境         |
-| -------------------------- | ----------------------- |
-| LILYGO T-LoRa Pager（MUI） | `tlora-pager-tft`       |
-| LILYGO T-Deck（MUI）       | `t-deck-tft`            |
-| LILYGO T-Impulse Plus      | `t-impulse-plus`        |
-| M5Stack Cardputer Advanced | `m5stack-cardputer-adv` |
-| M5Stack Unit C6L           | `m5stack-unitc6l`       |
+| 機種                          | PlatformIO 環境         |
+| ----------------------------- | ----------------------- |
+| LILYGO T-LoRa Pager（MUI）    | `tlora-pager-tft`       |
+| LILYGO T-Deck Plus（MUI）     | `t-deck-tft`            |
+| LILYGO T-Deck Pro（InkHUD）   | `t-deck-pro-inkhud`     |
+| LILYGO T-Watch Ultra（MUI）   | `t-watch-ultra-tft`     |
+| LILYGO T-Impulse Plus         | `t-impulse-plus`        |
+| M5Stack Cardputer Advanced    | `m5stack-cardputer-adv` |
+| M5Stack Unit C6L              | `m5stack-unitc6l`       |
+| Seeed Studio SenseCAP T1000-E | `tracker-t1000-e`       |
 
 T-Impulse Plus は nRF52 系のため、この ESP32 用 Web Flasher には対応していません。
 
-### プレリリースのイメージを書き込む
+### 公開リリースのイメージを書き込む
 
-[2.8.3.addfb4b プレリリース](https://github.com/sake846/meshtastic-firmware/releases/tag/2.8.3.addfb4b) の `Assets` から機種に合ったファイルをダウンロードします。T-1000E は必ず T-1000E 用のイメージを使用してください。
+[2.8.3.a698405 リリース](https://github.com/sake846/meshtastic-firmware/releases/tag/2.8.3.a698405) の `Assets` から機種に合ったファイルをダウンロードします。T-1000E は必ず T-1000E 用のイメージを使用してください。
 
 | 機種               | ダウンロードするファイル                           | チップ   |
 | ------------------ | -------------------------------------------------- | -------- |
-| T-DECK Plus        | `firmware-t-deck-tft-2.8.3.addfb4b.bin`            | ESP32-S3 |
-| T-LoRa Pager       | `firmware-tlora-pager-tft-2.8.3.addfb4b.bin`       | ESP32-S3 |
-| Cardputer Advanced | `firmware-m5stack-cardputer-adv-2.8.3.addfb4b.bin` | ESP32-S3 |
-| Unit C6L           | `firmware-m5stack-unitc6l-2.8.3.addfb4b.bin`       | ESP32-C6 |
-| SenseCAP T1000-E   | `firmware-tracker-t1000-e-2.8.3.addfb4b.uf2`       | nRF52840 |
+| T-Deck Plus        | `firmware-t-deck-tft-2.8.3.a698405.bin`            | ESP32-S3 |
+| T-Deck Pro         | `firmware-t-deck-pro-inkhud-2.8.3.a698405.bin`     | ESP32-S3 |
+| T-LoRa Pager       | `firmware-tlora-pager-tft-2.8.3.a698405.bin`       | ESP32-S3 |
+| T-Watch Ultra      | `firmware-t-watch-ultra-tft-2.8.3.a698405.bin`     | ESP32-S3 |
+| Cardputer Advanced | `firmware-m5stack-cardputer-adv-2.8.3.a698405.bin` | ESP32-S3 |
+| Unit C6L           | `firmware-m5stack-unitc6l-2.8.3.a698405.bin`       | ESP32-C6 |
+| SenseCAP T1000-E   | `firmware-tracker-t1000-e-2.8.3.a698405.uf2`       | nRF52840 |
 
-ダウンロードしたファイルは、添付の `SHA256SUMS-2.8.3.addfb4b.txt` と照合できます。Windows では `Get-FileHash <ファイル名> -Algorithm SHA256` でハッシュを確認します。
+ダウンロードしたファイルは、添付の `SHA256SUMS-2.8.3.a698405.txt` と照合できます。Windows では `Get-FileHash <ファイル名> -Algorithm SHA256` でハッシュを確認します。
 
 ESP32 の `.bin` はアプリ領域用のイメージです。Web Flasher から書き込む場合は、Chrome または Edge で[Web Flasher](https://flasher.meshtastic.org/)を開きます。
 
@@ -213,15 +230,16 @@ ESP32 の `.bin` はアプリ領域用のイメージです。Web Flasher から
 3. 通常の `Flash` / `Update` を実行し、ブラウザーのシリアルポート選択で端末を選びます。`Erase Flash` は選ばないでください。
 4. 書き込み完了後、端末が再起動するまで待ちます。
 
-通常の更新ではアプリ領域 `0x10000` に書き込み、設定を消去しません。Pager、Cardputer、C6L でも同じ手順で、それぞれ表に記載したファイルを選びます。
+通常の更新ではアプリ領域 `0x10000` に書き込み、設定を消去しません。Pager、T-Deck Pro、T-Watch、Cardputer、C6L でも同じ手順で、それぞれ表に記載したファイルを選びます。
 
 ### esptool で直接書き込む
 
 Web Flasher を使わない場合は、esptool でアプリ領域 `0x10000` に書き込みます。`COM5` とファイル名を接続先・機種に合わせて変更します。`0x0` への書き込みや全消去は行わないでください。
 
 ```sh
-python -m esptool --chip esp32s3 --port COM5 write-flash 0x10000 firmware-t-deck-tft-2.8.3.addfb4b.bin
-python -m esptool --chip esp32c6 --port COM5 write-flash 0x10000 firmware-m5stack-unitc6l-2.8.3.addfb4b.bin
+python -m esptool --chip esp32s3 --port COM5 write-flash 0x10000 firmware-t-deck-tft-2.8.3.a698405.bin
+python -m esptool --chip esp32s3 --port COM5 write-flash 0x10000 firmware-tlora-pager-tft-2.8.3.a698405.bin
+python -m esptool --chip esp32c6 --port COM5 write-flash 0x10000 firmware-m5stack-unitc6l-2.8.3.a698405.bin
 ```
 
 esptool が未導入なら `python -m pip install esptool` で導入します。Pager と Cardputer では表の機種別ファイル名に置き換えます。
@@ -231,7 +249,7 @@ T1000-E は USB データケーブルを接続し、ボタンを押したまま�
 ### Pager の MUI 版をビルドする
 
 ```sh
-git clone --branch dev-qzss-l1s https://github.com/sake846/meshtastic-firmware.git
+git clone --branch dev-qzss-l1s-wo-lora https://github.com/sake846/meshtastic-firmware.git
 cd meshtastic-firmware
 git submodule update --init
 pio run -e tlora-pager-tft
