@@ -214,9 +214,12 @@ void MeshModule::callModules(const meshtastic_MeshPacket &mp, RxSource src)
                 }
             }
         }
-
-        pi.currentRequest = NULL;
     }
+    currentRequest = NULL; // Not inside the loop: STOP breaks out of it, and mp may be freed once we return
+
+    // callModules never sees a filtered duplicate, so this is a fresh processing: the cache keeps its latest answer
+    if (isDecoded && mp.want_ack && isToUs(&mp))
+        router->rememberRefusal(getFrom(&mp), mp.id, meshtastic_Routing_Error_NONE);
 
     // callModules never sees a filtered duplicate, so this is a fresh processing: the cache keeps its latest answer
     if (isDecoded && mp.want_ack && isToUs(&mp))

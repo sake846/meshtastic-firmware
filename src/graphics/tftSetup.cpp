@@ -8,25 +8,6 @@
 #include "comms/PacketServer.h"
 #include "graphics/DeviceScreen.h"
 #include "graphics/driver/DisplayDriverConfig.h"
-#if defined(T_LORA_PAGER)
-#include "graphics/driver/DisplayDriver.h"
-#include "input/TLoraPagerKeyboard.h"
-
-static uint8_t getPagerKeyboardBacklightBrightness()
-{
-    return pagerKeyboardBacklightGetBrightness();
-}
-
-static void setPagerKeyboardBacklightBrightness(uint8_t brightness)
-{
-    pagerKeyboardBacklightSetBrightness(brightness);
-}
-
-static void storePagerKeyboardBacklightBrightness()
-{
-    pagerKeyboardBacklightStoreBrightness();
-}
-#endif
 #if HAS_MUI_MIRROR
 #include "NodeDB.h"
 #include "graphics/DisplayMirror.h"
@@ -419,18 +400,6 @@ void tft_task_handler(void *param = nullptr)
     }
 }
 
-void startTftTask()
-{
-    if (!deviceScreen)
-        return;
-
-#if defined(ARCH_ESP32)
-    xTaskCreatePinnedToCore(tft_task_handler, "tft", TFT_TASK_STACK_SIZE, NULL, 1, NULL, 0);
-#elif defined(ARCH_PORTDUINO)
-    std::thread *tft_task = new std::thread([] { tft_task_handler(); });
-#endif
-}
-
 void tftSetup(void)
 {
 #ifdef SENSECAP_INDICATOR
@@ -528,15 +497,6 @@ void tftSetup(void)
 #endif
 
     if (deviceScreen) {
-#if defined(T_LORA_PAGER)
-        if (auto *displayDriver = deviceScreen->getDisplayDriver()) {
-            displayDriver->setKeyboardBacklightCallbacks(getPagerKeyboardBacklightBrightness,
-                                                         setPagerKeyboardBacklightBrightness,
-                                                         storePagerKeyboardBacklightBrightness);
-            // Show the boot screen without starting input polling.
-            lv_refr_now(displayDriver->getDisplay());
-        }
-#endif
 #if HAS_MUI_MIRROR
         // LVGL is up and the UI task has not started, which DisplayMirror::start needs
         DisplayMirror::start(deviceScreen->getDisplayDriver());
@@ -559,11 +519,11 @@ void tftSetup(void)
         }
         tftSleepObserver->observe(&notifyLightSleep);
         endSleepObserver->observe(&notifyLightSleepEnd);
+        xTaskCreatePinnedToCore(tft_task_handler, "tft", TFT_TASK_STACK_SIZE, NULL, 1, NULL, 0);
+#elif defined(ARCH_PORTDUINO)
+        std::thread *tft_task = new std::thread([] { tft_task_handler(); });
 #endif
     }
-#if !defined(T_LORA_PAGER)
-    startTftTask();
-#endif
 }
 
 #endif
