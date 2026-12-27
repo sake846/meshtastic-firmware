@@ -67,6 +67,7 @@ class MapApplet : public Applet
     static bool s_zoomLocked;
     static int s_lockedZoom;
     static int s_lastRenderedZoom;
+    static int s_autoFitZoom; // Zoom chosen by auto-fit (updated whenever not locked)
     // Position and size of a marker to be drawn
     struct Marker {
         float eastMeters = 0;  // Meters east of map center. Negative if west.
