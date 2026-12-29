@@ -36,6 +36,8 @@ bool isWakeOnMessageEnabled();
 bool setWakeOnMessageEnabled(bool enabled);
 bool isCompactDisplayEnabled();
 bool setCompactDisplayEnabled(bool enabled);
+bool isMarineInfoExcluded();
+bool setMarineInfoExcluded(bool excluded);
 bool isMeshText(const _meshtastic_MeshPacket &packet);
 void handleMeshText(const _meshtastic_MeshPacket &packet);
 bool isUbloxM10Detected();

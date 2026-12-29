@@ -11,6 +11,7 @@
 namespace QzssDcr
 {
 inline constexpr uint8_t MAX_DECODED_QZSS_MESSAGES = 16;
+inline constexpr unsigned DCR_MARINE_HAZARD = 14;
 
 inline constexpr size_t DCR_CHAT_CAPACITY =
 #if HAS_SCREEN || defined(MESHTASTIC_INCLUDE_NICHE_GRAPHICS)

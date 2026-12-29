@@ -464,19 +464,26 @@ namespace graphics
 {
 namespace
 {
-QzssSettingsUiState readQzssSettingsUiState(void *)
+template <typename State> State readQzssSettingsUiState(void *)
 {
-    return {QzssDcr::isEnabled(), QzssDcr::isForwardingEnabled(), QzssDcr::isWakeOnMessageEnabled(),
-            QzssDcr::isCompactDisplayEnabled()};
+    State settings{QzssDcr::isEnabled(), QzssDcr::isForwardingEnabled(), QzssDcr::isWakeOnMessageEnabled(),
+                   QzssDcr::isCompactDisplayEnabled()};
+    // Older pinned device-ui releases do not expose the marine information switch.
+    if constexpr (requires { settings.marineInfoExcluded; })
+        settings.marineInfoExcluded = QzssDcr::isMarineInfoExcluded();
+    return settings;
 }
 
-bool saveQzssSettingsUiState(void *, const QzssSettingsUiState &settings)
+template <typename State> bool saveQzssSettingsUiState(void *, const State &settings)
 {
     QzssDcr::setReceptionEnabled(settings.receptionEnabled);
     QzssDcr::setForwardingEnabled(settings.forwardingEnabled);
     QzssDcr::setWakeOnMessageEnabled(settings.wakeOnMessageEnabled);
     QzssDcr::setCompactDisplayEnabled(settings.compactDisplayEnabled);
-    return QzssDcr::isEnabled() == settings.receptionEnabled &&
+    bool marineSettingSaved = true;
+    if constexpr (requires { settings.marineInfoExcluded; })
+        marineSettingSaved = QzssDcr::setMarineInfoExcluded(settings.marineInfoExcluded);
+    return marineSettingSaved && QzssDcr::isEnabled() == settings.receptionEnabled &&
            QzssDcr::isForwardingEnabled() == settings.forwardingEnabled &&
            QzssDcr::isWakeOnMessageEnabled() == settings.wakeOnMessageEnabled &&
            QzssDcr::isCompactDisplayEnabled() == settings.compactDisplayEnabled;
@@ -555,8 +562,8 @@ QzssM10ResetUiStatus readQzssM10ResetUiStatus(void *, uint32_t *detectedBaud)
 void configureQzssSettingsUi()
 {
     QzssSettingsUiCallbacks callbacks{};
-    callbacks.read = readQzssSettingsUiState;
-    callbacks.save = saveQzssSettingsUiState;
+    callbacks.read = readQzssSettingsUiState<QzssSettingsUiState>;
+    callbacks.save = saveQzssSettingsUiState<QzssSettingsUiState>;
     callbacks.formatMessageForDisplay = [](void *, std::string_view text) { return formatQzssDisplayMessage(text); };
     callbacks.mergeMessagePart = [](void *, std::vector<std::string> &parts, std::string_view text, std::string &displayText) {
         return mergeQzssDisplayPart(parts, text, displayText);

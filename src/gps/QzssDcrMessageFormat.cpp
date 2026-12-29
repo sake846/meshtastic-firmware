@@ -901,7 +901,6 @@ struct DcrRegionalWarnings {
 constexpr DcrRegionalWarnings DCR_WEATHER{
     56, 5, 19, 6, DcrCode::WeatherRelatedDisasterSubCategory, DcrCode::WeatherForecastRegion};
 constexpr DcrRegionalWarnings DCR_FLOOD{53, 4, 40, 3, DcrCode::FloodWarningLevel, DcrCode::FloodForecastRegion};
-constexpr unsigned DCR_MARINE_HAZARD = 14;
 constexpr DcrRegionalWarnings DCR_MARINE{53, 5, 14, 8, DcrCode::MarineWarningCode, DcrCode::MarineForecastRegion};
 
 bool dcrRegionalWarningsCleared(const uint8_t *frame, const DcrRegionalWarnings &layout, uint32_t clearCode)

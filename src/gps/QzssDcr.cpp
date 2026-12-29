@@ -58,7 +58,7 @@ constexpr uint32_t CRC24Q_POLY = 0x864CFB;
 constexpr uint32_t CRC24_MASK = 0xFFFFFF;
 constexpr uint8_t L1S_PREAMBLES[] = {0x53, 0x9A, 0xC6};
 constexpr uint32_t SETTINGS_MAGIC = 0x515A4C31;
-constexpr uint8_t SETTINGS_VERSION = 4;
+constexpr uint8_t SETTINGS_VERSION = 5;
 constexpr char RECENT_CACHE_FILE_NAME[] = "/prefs/qzss_dcr_recent.dat";
 constexpr uint32_t RECENT_CACHE_MAGIC = 0x51445243;
 constexpr uint8_t RECENT_CACHE_VERSION = 3;
@@ -130,6 +130,7 @@ std::atomic<bool> enabled{true};
 std::atomic<bool> forwardingEnabled{true};
 std::atomic<bool> wakeOnMessageEnabled{true};
 std::atomic<bool> compactDisplayEnabled{true};
+std::atomic<bool> marineInfoExcluded{false};
 std::atomic<bool> cancelForwarding{false};
 std::atomic<bool> m10Detected{false};
 std::atomic<bool> settingsLoaded{false};
@@ -211,14 +212,17 @@ void loadSettings()
     const bool supportedVersion = (record.version == 1 && record.forwarding == 0 && record.displayFlags == 0) ||
                                   (record.version == 2 && record.displayFlags == 0) ||
                                   (record.version == 3 && record.displayFlags <= 1) ||
-                                  (record.version == SETTINGS_VERSION && record.displayFlags <= 3);
+                                  (record.version == 4 && record.displayFlags <= 3) ||
+                                  (record.version == SETTINGS_VERSION && record.displayFlags <= 7);
     if (bytesRead == sizeof(record) && record.magic == SETTINGS_MAGIC && supportedVersion) {
         enabled.store(record.enabled != 0);
         forwardingEnabled.store(record.version == 1 || record.forwarding == 1);
         if (record.version >= 3)
             wakeOnMessageEnabled.store((record.displayFlags & 1) != 0);
-        if (record.version == SETTINGS_VERSION)
+        if (record.version >= 4)
             compactDisplayEnabled.store((record.displayFlags & 2) != 0);
+        if (record.version >= 5)
+            marineInfoExcluded.store((record.displayFlags & 4) != 0);
     }
 #endif
 }
@@ -229,7 +233,8 @@ bool saveSettings()
     const SettingsRecord record = {SETTINGS_MAGIC, SETTINGS_VERSION, static_cast<uint8_t>(enabled.load()),
                                    static_cast<uint8_t>(forwardingEnabled.load()),
                                    static_cast<uint8_t>((wakeOnMessageEnabled.load() ? 1 : 0) |
-                                                        (compactDisplayEnabled.load() ? 2 : 0))};
+                                                        (compactDisplayEnabled.load() ? 2 : 0) |
+                                                        (marineInfoExcluded.load() ? 4 : 0))};
 #ifdef MESHTASTIC_ENCRYPTED_STORAGE
     if (EncryptedStorage::isLockdownActive()) {
         if (!EncryptedStorage::isUnlocked()) {
@@ -757,6 +762,20 @@ void notifyNewReport(uint8_t channel)
         externalNotificationModule->startNotification(false);
 }
 
+bool shouldDisplayReport(std::string_view firstPart)
+{
+    if (!marineInfoExcluded.load())
+        return true;
+    const auto firstLineEnd = firstPart.find('\n');
+    if (firstLineEnd == firstPart.npos)
+        return true;
+    auto title = firstPart.substr(firstLineEnd + 1);
+    title = title.substr(0, title.find('\n'));
+    if (title.ends_with('\r'))
+        title.remove_suffix(1);
+    return title != "海洋情報" && !title.starts_with("海洋情報（");
+}
+
 void publishIncoming(const IncomingReport &incoming)
 {
     RecentReport *report = nullptr;
@@ -770,6 +789,9 @@ void publishIncoming(const IncomingReport &incoming)
         if (report->displayComplete)
             return;
     }
+    if (!shouldDisplayReport(incoming.parts[0].text))
+        return;
+
     const bool firstDisplay = !report || report->displayedParts == 0;
     bool displayed = false;
     const uint32_t latestRxTime = latestDisplayRxTime();
@@ -923,8 +945,9 @@ void processL1sFrame(const uint8_t *frame, uint8_t svId)
 
     lastMt43Or44Ms = now;
     hasMt43Or44 = true;
+    const bool displayReport = !(marineInfoExcluded.load() && messageType == 43 && getBits(frame, 17, 4) == DCR_MARINE_HAZARD);
 #if defined(M5STACK_UNITC6L) && defined(HAS_RGB_LED)
-    if (ambientLightingThread)
+    if (ambientLightingThread && displayReport)
         ambientLightingThread->flashLighting(QZSS_DCR_LED_ALERT_MS, 255, 0, 0);
 #endif
     if (messageType == 44 && isDcxNullMessage(frame))
@@ -942,7 +965,7 @@ void processL1sFrame(const uint8_t *frame, uint8_t svId)
     };
     auto *cached = chatBuffers->recent.find(id);
     const bool needsForwarding = shouldForward(cached);
-    if (cached && cached->displayComplete && !needsForwarding)
+    if (!needsForwarding && (!displayReport || (cached && cached->displayComplete)))
         return;
 
     auto &messages = chatBuffers->decoded;
@@ -958,23 +981,24 @@ void processL1sFrame(const uint8_t *frame, uint8_t svId)
     auto &report = chatBuffers->recent.remember(id);
     recentCacheDirty.store(true);
 
-    const bool firstDisplay = report.displayedParts == 0;
-    bool displayed = false;
-    const uint32_t latestRxTime = latestDisplayRxTime();
-
-    for (uint8_t i = 0; i < messages.count; ++i) {
-        const auto mask = partBit(i + 1);
-        if (!report.displayComplete && !(report.displayedParts & mask) &&
-            publishChat({messages.text[i], messages.length[i]}, qzssNodeRegistered ? MICHIBIKI_NODE_NUM : nodeDB->getNodeNum(),
-                        channelIndex, false, 0, orderedPartRxTime(latestRxTime, i, messages.count))) {
-            report.displayedParts |= mask;
-            displayed = true;
+    if (displayReport && !report.displayComplete) {
+        const bool firstDisplay = report.displayedParts == 0;
+        bool displayed = false;
+        const uint32_t latestRxTime = latestDisplayRxTime();
+        const auto sender = qzssNodeRegistered ? MICHIBIKI_NODE_NUM : nodeDB->getNodeNum();
+        for (uint8_t i = 0; i < messages.count; ++i) {
+            const auto mask = partBit(i + 1);
+            if (!(report.displayedParts & mask) &&
+                publishChat({messages.text[i], messages.length[i]}, sender, channelIndex, false, 0,
+                            orderedPartRxTime(latestRxTime, i, messages.count))) {
+                report.displayedParts |= mask;
+                displayed = true;
+            }
         }
-    }
-    report.displayComplete |= allPartsDisplayed(report, messages.count);
-    recentCacheDirty.store(true);
-    if (firstDisplay && displayed) {
-        notifyNewReport(channelIndex);
+        report.displayComplete = allPartsDisplayed(report, messages.count);
+        recentCacheDirty.store(true);
+        if (firstDisplay && displayed)
+            notifyNewReport(channelIndex);
     }
 
     if (needsForwarding && pendingReports.size() < MAX_PENDING_REPORTS) {
@@ -1219,7 +1243,8 @@ void handleMeshText(const meshtastic_MeshPacket &packet)
         if (report)
             recentCacheDirty.store(true);
         const bool firstDisplay = !report || report->displayedParts == 0;
-        if ((!report || !report->displayComplete) && publishChat(part.text, packet.from, packet.channel, loRa, packet.id)) {
+        if ((!report || !report->displayComplete) && shouldDisplayReport(part.text) &&
+            publishChat(part.text, packet.from, packet.channel, loRa, packet.id)) {
             if (report) {
                 report->displayedParts |= 1;
                 report->displayComplete = true;
@@ -1635,6 +1660,23 @@ bool setCompactDisplayEnabled(bool value)
         return false;
     }
     return true;
+}
+
+bool isMarineInfoExcluded()
+{
+    loadSettings();
+    return marineInfoExcluded.load();
+}
+
+bool setMarineInfoExcluded(bool value)
+{
+    loadSettings();
+    const bool previous = marineInfoExcluded.exchange(value);
+    if (previous == value || saveSettings())
+        return true;
+    marineInfoExcluded.store(previous);
+    LOG_WARN("Failed to save QZSS marine information setting");
+    return false;
 }
 
 void reset()
