@@ -65,6 +65,7 @@
 #endif
 
 #ifdef ARCH_ESP32
+#include <esp_system.h>
 #include "freertosinc.h"
 #if !MESHTASTIC_EXCLUDE_WEBSERVER
 #include "mesh/http/WebServer.h"
@@ -229,6 +230,48 @@ volatile static const char slipstreamTZString[] = {USERPREFS_TZ_STRING};
 
 // We always create a screen object, but we only init it if we find the hardware
 std::unique_ptr<graphics::Screen> screen = nullptr;
+
+#ifdef ARCH_ESP32
+static const char *bootResetReasonName(esp_reset_reason_t reason)
+{
+    switch (reason) {
+    case ESP_RST_UNKNOWN:
+        return "UNKNOWN";
+    case ESP_RST_EXT:
+        return "EXT";
+    case ESP_RST_SW:
+        return "SW";
+    case ESP_RST_PANIC:
+        return "PANIC";
+    case ESP_RST_INT_WDT:
+        return "INT_WDT";
+    case ESP_RST_TASK_WDT:
+        return "TASK_WDT";
+    case ESP_RST_WDT:
+        return "WATCHDOG";
+    case ESP_RST_BROWNOUT:
+        return "BROWNOUT";
+    case ESP_RST_SDIO:
+        return "SDIO";
+    case ESP_RST_POWERON:
+    case ESP_RST_DEEPSLEEP:
+    default:
+        return "OTHER";
+    }
+}
+
+static void showBootResetDiagnostics()
+{
+    const esp_reset_reason_t reason = esp_reset_reason();
+    if (!screen || reason == ESP_RST_POWERON || reason == ESP_RST_DEEPSLEEP)
+        return;
+
+    char message[192];
+    snprintf(message, sizeof(message), "RESET %s (%d)\nBOOT %d WAKE %d\nFW %s", bootResetReasonName(reason),
+             static_cast<int>(reason), bootCount, static_cast<int>(wakeCause), optstr(APP_VERSION_SHORT));
+    screen->showSimpleBanner(message, 0);
+}
+#endif
 
 // Global power status
 meshtastic::PowerStatus *powerStatus = new meshtastic::PowerStatus();
@@ -1188,6 +1231,10 @@ void setup()
 #elif !MESHTASTIC_EXCLUDE_I2C
     if (screen_found.port != ScanI2C::I2CPort::NO_I2C && screen)
         screen->setup();
+#endif
+
+#ifdef ARCH_ESP32
+    showBootResetDiagnostics();
 #endif
 
 #if defined(HAS_QZSS_DCR)
