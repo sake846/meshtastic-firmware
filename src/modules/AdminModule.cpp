@@ -1312,12 +1312,13 @@ void AdminModule::handleSetConfig(const meshtastic_Config &c, bool fromOthers)
 bool AdminModule::handleSetModuleConfig(const meshtastic_ModuleConfig &c)
 {
     bool shouldReboot = true;
-    // Skip the variants that must not lose BLE here: MQTT and Serial validate first and disable it
-    // themselves, and statusmessage/mesh_beacon never reboot, so a disable would strand BLE until the
-    // next PowerFSM transition. Everything else reboots, so take BLE down before the phone interferes.
+    const bool externalNotificationConfig = c.which_payload_variant == meshtastic_ModuleConfig_external_notification_tag;
+    // MQTT and Serial validate before disabling BLE; statusmessage and mesh_beacon never reboot.
+    // External notifications decide below whether hardware needs reinitialization.
     if (!hasOpenEditTransaction &&
         !IS_ONE_OF(c.which_payload_variant, meshtastic_ModuleConfig_mqtt_tag, meshtastic_ModuleConfig_serial_tag,
-                   meshtastic_ModuleConfig_statusmessage_tag, meshtastic_ModuleConfig_mesh_beacon_tag)) {
+                   meshtastic_ModuleConfig_statusmessage_tag, meshtastic_ModuleConfig_mesh_beacon_tag) &&
+        !externalNotificationConfig) {
         disableBluetooth();
     }
 
@@ -1360,6 +1361,14 @@ bool AdminModule::handleSetModuleConfig(const meshtastic_ModuleConfig &c)
         break;
     case meshtastic_ModuleConfig_external_notification_tag:
         LOG_INFO("Set module config: External Notification");
+        {
+            const auto &current = moduleConfig.external_notification;
+            const auto &next = c.payload_variant.external_notification;
+            shouldReboot = current.enabled != next.enabled || current.output != next.output || current.active != next.active ||
+                           current.use_pwm != next.use_pwm || current.output_vibra != next.output_vibra ||
+                           current.output_buzzer != next.output_buzzer ||
+                           current.use_i2s_as_buzzer != next.use_i2s_as_buzzer;
+        }
         moduleConfig.has_external_notification = true;
         moduleConfig.external_notification = c.payload_variant.external_notification;
         break;
@@ -1452,6 +1461,8 @@ bool AdminModule::handleSetModuleConfig(const meshtastic_ModuleConfig &c)
     }
 #endif
     }
+    if (shouldReboot && externalNotificationConfig && !hasOpenEditTransaction)
+        disableBluetooth();
     saveChanges(SEGMENT_MODULECONFIG, shouldReboot);
     return true;
 }
