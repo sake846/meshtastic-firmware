@@ -24,131 +24,149 @@ void BHI260APSensor::onWristTilt(uint8_t, const uint8_t *, uint32_t, uint64_t *,
 }
 #endif
 #ifdef T_LORA_PAGER
-void BHI260APSensor::onGravityVector(uint8_t, const uint8_t *data, uint32_t size, uint64_t *, void *user_data)
+void BHI260APSensor::onAcceleration(uint8_t, const uint8_t *data, uint32_t size, uint64_t *timestamp, void *user_data)
 {
     auto *self = static_cast<BHI260APSensor *>(user_data);
-    ++self->gravityCallbackCount;
-    if (!data || size < 6) {
-        ++self->gravityInvalidPayloadCount;
+    ++self->accelerationCallbackCount;
+    if (!data || size < 6 || !timestamp) {
+        ++self->accelerationInvalidPayloadCount;
+        self->resetPickupGesture();
         return;
     }
 
-    bhy2_data_xyz gravity{};
-    bhy2_parse_xyz(data, &gravity);
-    // Only the direction is needed; normalization cancels the sensor's scale.
-    self->processGravityVector(gravity.x, gravity.y, gravity.z);
+    bhy2_data_xyz acceleration{};
+    bhy2_parse_xyz(data, &acceleration);
+    // Use sensor time so samples read in one FIFO batch retain their spacing.
+    constexpr uint64_t SENSOR_TICKS_PER_MS = 64;
+    self->processPickupSample(acceleration.x, acceleration.y, acceleration.z, *timestamp / SENSOR_TICKS_PER_MS);
 }
 
-void BHI260APSensor::processGravityVector(float x, float y, float z)
+void BHI260APSensor::resetPickupGesture()
+{
+    pickupState = PickupState::WaitingForRest;
+    hasStablePose = false;
+}
+
+void BHI260APSensor::processPickupSample(float x, float y, float z, uint64_t sampleMs)
 {
     const float magnitude = sqrtf(x * x + y * y + z * z);
-    if (magnitude < 0.001f)
+    if (magnitude < 0.001f) {
+        resetPickupGesture();
         return;
+    }
 
     x /= magnitude;
     y /= magnitude;
     z /= magnitude;
 
-    ++gravityVectorCount;
-    lastGravityVectorMs = Time::getMillis();
+    ++accelerationSampleCount;
+    lastAccelerationSampleMs = Time::getMillis();
 
+    const float magnitudeG = magnitude * accelerationScale;
     const bool muiActive = config.display.displaymode == meshtastic_Config_DisplayConfig_DisplayMode_COLOR;
     const bool screenOn = muiActive ? !graphics::isMuiScreenSleeping() : screen && screen->isScreenOn();
     if (Throttle::hasElapsed(lastTiltStatusLogMs, 1000)) {
-        lastTiltStatusLogMs = Time::getMillis();
-        LOG_DEBUG("BHI260AP tilt sample: enabled=%d screen=%s ref=%d gravity=%d,%d,%d",
-                  config.display.wake_on_tap_or_motion && tiltWakeReady, screenOn ? "on" : "off", hasTiltReference,
-                  static_cast<int>(x * 1000), static_cast<int>(y * 1000), static_cast<int>(z * 1000));
+        lastTiltStatusLogMs = lastAccelerationSampleMs;
+        LOG_DEBUG("BHI260AP pickup sample: enabled=%d screen=%s state=%d direction=%d,%d,%d magnitude=%d mg",
+                  config.display.wake_on_tap_or_motion && tiltWakeReady, screenOn ? "on" : "off", static_cast<int>(pickupState),
+                  static_cast<int>(x * 1000), static_cast<int>(y * 1000), static_cast<int>(z * 1000),
+                  static_cast<int>(magnitudeG * 1000));
     }
 
-    if (!config.display.wake_on_tap_or_motion || (!muiActive && !screen) || !tiltWakeReady) {
-        hasTiltReference = false;
-        hasTiltGestureStart = false;
-        peakTiltDegrees = 0.0f;
-        return;
-    }
-
-    if (screenOn || !hasTiltReference) {
-        const bool hadReference = hasTiltReference;
-        referenceGravity[0] = x;
-        referenceGravity[1] = y;
-        referenceGravity[2] = z;
-        hasTiltReference = true;
-        hasTiltGestureStart = false;
-        lastTiltReferenceUpdateMs = Time::getMillis();
-        peakTiltDegrees = 0.0f;
-        if (!hadReference)
-            LOG_DEBUG("BHI260AP tilt wake reference captured");
+    if (!config.display.wake_on_tap_or_motion || (!muiActive && !screen) || !tiltWakeReady || screenOn) {
+        resetPickupGesture();
         return;
     }
 
-    constexpr float MIN_TILT_DEGREES = 60.0f;
-    constexpr float RETURN_DEGREES = 30.0f;
-    constexpr uint32_t MAX_TILT_RETURN_MS = 2000;
-    constexpr uint32_t TILT_REFERENCE_REFRESH_MS = 10000;
-    constexpr float RADIANS_TO_DEGREES = 57.2957795f;
-    if (!hasTiltGestureStart && Throttle::hasElapsed(lastTiltReferenceUpdateMs, TILT_REFERENCE_REFRESH_MS)) {
-        referenceGravity[0] = x;
-        referenceGravity[1] = y;
-        referenceGravity[2] = z;
-        lastTiltReferenceUpdateMs = Time::getMillis();
-        peakTiltDegrees = 0.0f;
+    constexpr uint32_t MAX_SAMPLE_GAP_MS = 300;
+    constexpr uint32_t REST_HOLD_MS = 2500;
+    constexpr uint32_t PICKUP_WINDOW_MS = 2000;
+    constexpr uint32_t VIEW_HOLD_MS = 300;
+    constexpr float FLAT_Z_MIN = 0.9781f;      // cos(12 degrees)
+    constexpr float VIEW_Z_MIN = 0.1736f;      // cos(80 degrees)
+    constexpr float VIEW_Z_MAX = 0.9063f;      // cos(25 degrees)
+    constexpr float STABLE_POSE_DOT = 0.9962f; // cos(5 degrees)
+    constexpr float MAX_ACCELERATION_DELTA_G = 0.075f;
+
+    if (Throttle::hasElapsedAt(sampleMs, lastPickupSampleMs, MAX_SAMPLE_GAP_MS))
+        resetPickupGesture();
+    lastPickupSampleMs = sampleMs;
+
+    const bool quiet = fabsf(magnitudeG - 1.0f) <= MAX_ACCELERATION_DELTA_G;
+    const bool flat = fabsf(z) >= FLAT_Z_MIN;
+    const bool samePose = hasStablePose && stablePose[0] * x + stablePose[1] * y + stablePose[2] * z >= STABLE_POSE_DOT;
+    if (pickupState == PickupState::Resting) {
+        if (quiet && flat && samePose)
+            return;
+        restingZSign = copysignf(1.0f, stablePose[2]);
+        pickupStartedMs = sampleMs;
+        hasStablePose = false;
+        pickupState = PickupState::Lifting;
+    }
+
+    const bool lifting = pickupState == PickupState::Lifting;
+    const float viewingZ = z * restingZSign;
+    if (lifting && (viewingZ <= 0.0f || Throttle::hasElapsedAt(sampleMs, pickupStartedMs, PICKUP_WINDOW_MS))) {
+        resetPickupGesture();
         return;
     }
-    const float fromReference = referenceGravity[0] * x + referenceGravity[1] * y + referenceGravity[2] * z;
-    const float tiltDegrees = acosf(fmaxf(-1.0f, fminf(1.0f, fromReference))) * RADIANS_TO_DEGREES;
-    peakTiltDegrees = fmaxf(peakTiltDegrees, tiltDegrees);
-    if (!hasTiltGestureStart && peakTiltDegrees >= MIN_TILT_DEGREES) {
-        tiltGestureStartedMs = Time::getMillis();
-        hasTiltGestureStart = true;
-    }
-    if (hasTiltGestureStart && Throttle::hasElapsed(tiltGestureStartedMs, MAX_TILT_RETURN_MS + 1)) {
-        referenceGravity[0] = x;
-        referenceGravity[1] = y;
-        referenceGravity[2] = z;
-        lastTiltReferenceUpdateMs = Time::getMillis();
-        hasTiltGestureStart = false;
-        peakTiltDegrees = 0.0f;
+
+    const bool viewable = viewingZ >= VIEW_Z_MIN && viewingZ <= VIEW_Z_MAX;
+    if (!quiet || (lifting ? !viewable : !flat)) {
+        hasStablePose = false;
         return;
     }
-    if (peakTiltDegrees >= MIN_TILT_DEGREES && peakTiltDegrees - tiltDegrees >= RETURN_DEGREES) {
-        LOG_INFO("BHI260AP tilt wake triggered (peak=%d deg, returned=%d deg)", static_cast<int>(peakTiltDegrees),
-                 static_cast<int>(peakTiltDegrees - tiltDegrees));
-        hasTiltReference = false;
-        hasTiltGestureStart = false;
-        peakTiltDegrees = 0.0f;
-        if (muiActive)
-            graphics::wakeMuiScreenForMotion();
-        wakeScreen();
+    if (!hasStablePose || !samePose) {
+        stablePose[0] = x;
+        stablePose[1] = y;
+        stablePose[2] = z;
+        stablePoseSinceMs = sampleMs;
+        hasStablePose = true;
+        return;
     }
+
+    if (!lifting) {
+        if (Throttle::hasElapsedAt(sampleMs, stablePoseSinceMs, REST_HOLD_MS))
+            pickupState = PickupState::Resting;
+        return;
+    }
+    if (!Throttle::hasElapsedAt(sampleMs, stablePoseSinceMs, VIEW_HOLD_MS))
+        return;
+
+    LOG_INFO("BHI260AP pickup wake triggered (z=%d/1000)", static_cast<int>(viewingZ * 1000));
+    resetPickupGesture();
+    if (muiActive)
+        graphics::wakeMuiScreenForMotion();
+    wakeScreen();
 }
 
 void BHI260APSensor::setTiltWakeEnabled(bool enabled)
 {
-    constexpr uint8_t gravityVector = static_cast<uint8_t>(BoschSensorID::GRAVITY_VECTOR_WAKE_UP);
-    sensor.removeResultEvent(gravityVector, onGravityVector);
-    gravityCallbackReady = false;
-    hasTiltReference = false;
-    hasTiltGestureStart = false;
-    peakTiltDegrees = 0.0f;
+    constexpr uint8_t accelerometer = static_cast<uint8_t>(BoschSensorID::ACCEL_CORRECTED_WAKE_UP);
+    sensor.removeResultEvent(accelerometer, onAcceleration);
+    accelerationCallbackReady = false;
+    lastPickupSampleMs = 0;
+    resetPickupGesture();
 
     if (!enabled) {
-        sensor.configure(gravityVector, 0, 0);
+        sensor.configure(accelerometer, 0, 0);
         tiltWakeReady = false;
         LOG_INFO("BHI260AP tilt wake disabled");
         return;
     }
 
-    gravityCallbackReady = sensor.onResultEvent(gravityVector, onGravityVector, this);
-    tiltWakeReady = gravityCallbackReady && sensor.configure(gravityVector, 10.0f, 0);
+    accelerationScale = sensor.getScaling(accelerometer);
+    accelerationCallbackReady = sensor.onResultEvent(accelerometer, onAcceleration, this);
+    tiltWakeReady = accelerationScale > 0.0f && accelerationCallbackReady && sensor.configure(accelerometer, 10.0f, 0);
     if (!tiltWakeReady) {
-        sensor.removeResultEvent(gravityVector, onGravityVector);
-        sensor.configure(gravityVector, 0, 0);
+        sensor.removeResultEvent(accelerometer, onAcceleration);
+        accelerationCallbackReady = false;
+        sensor.configure(accelerometer, 0, 0);
         LOG_WARN("BHI260AP tilt wake unavailable (sensor setup failed)");
         return;
     }
 
-    LOG_INFO("BHI260AP tilt wake enabled (gravity stream 10 Hz)");
+    LOG_INFO("BHI260AP pickup wake enabled (accelerometer 10 Hz)");
 }
 #endif
 // https://github.com/lewisxhe/SensorLib/blob/master/examples/Sensors/IMU/BHI260AP_InterruptSettings/BHI260AP_InterruptSettings.ino
@@ -219,17 +237,18 @@ int32_t BHI260APSensor::runOnce()
     if (Throttle::hasElapsed(lastTiltPollLogMs, 5000)) {
         const uint32_t now = Time::getMillis();
         lastTiltPollLogMs = now;
-        const bool hasVector = gravityVectorCount > 0;
-        const uint32_t vectorAgeMs = hasVector ? now - lastGravityVectorMs : 0;
+        const bool hasSample = accelerationSampleCount > 0;
+        const uint32_t sampleAgeMs = hasSample ? now - lastAccelerationSampleMs : 0;
         bool irqPending = false;
 #ifdef BHI260AP_INT
         irqPending = BHI_IRQ;
 #endif
-        LOG_INFO("BHI260AP status: config=%d callback=%d ready=%d irq=%d polls=%lu callbacks=%lu invalid=%lu vectors=%lu vector_seen=%d vector_age_ms=%lu",
-                 config.display.wake_on_tap_or_motion, gravityCallbackReady, tiltWakeReady, irqPending,
-                 static_cast<unsigned long>(sensorPollCount), static_cast<unsigned long>(gravityCallbackCount),
-                 static_cast<unsigned long>(gravityInvalidPayloadCount), static_cast<unsigned long>(gravityVectorCount), hasVector,
-                 static_cast<unsigned long>(vectorAgeMs));
+        LOG_INFO("BHI260AP status: config=%d callback=%d ready=%d irq=%d polls=%lu callbacks=%lu invalid=%lu samples=%lu "
+                 "sample_seen=%d sample_age_ms=%lu",
+                 config.display.wake_on_tap_or_motion, accelerationCallbackReady, tiltWakeReady, irqPending,
+                 static_cast<unsigned long>(sensorPollCount), static_cast<unsigned long>(accelerationCallbackCount),
+                 static_cast<unsigned long>(accelerationInvalidPayloadCount), static_cast<unsigned long>(accelerationSampleCount),
+                 hasSample, static_cast<unsigned long>(sampleAgeMs));
     }
 #endif
 

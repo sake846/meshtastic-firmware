@@ -19,20 +19,23 @@ class BHI260APSensor : public MotionSensor
     std::unique_ptr<SensorStepCounter> stepCounter;
     bool stepCounterReady = false;
 #ifdef T_LORA_PAGER
+    enum class PickupState { WaitingForRest, Resting, Lifting };
     bool tiltWakeReady = false;
-    bool hasTiltReference = false;
-    bool hasTiltGestureStart = false;
-    bool gravityCallbackReady = false;
-    float referenceGravity[3] = {};
-    float peakTiltDegrees = 0.0f;
-    uint32_t tiltGestureStartedMs = 0;
-    uint32_t lastTiltReferenceUpdateMs = 0;
+    bool accelerationCallbackReady = false;
+    float accelerationScale = 0.0f;
+    PickupState pickupState = PickupState::WaitingForRest;
+    bool hasStablePose = false;
+    float stablePose[3] = {};
+    float restingZSign = 1.0f;
+    uint64_t stablePoseSinceMs = 0;
+    uint64_t pickupStartedMs = 0;
+    uint64_t lastPickupSampleMs = 0;
     uint32_t lastTiltStatusLogMs = 0;
     uint32_t lastTiltPollLogMs = 0;
-    uint32_t gravityCallbackCount = 0;
-    uint32_t gravityInvalidPayloadCount = 0;
-    uint32_t gravityVectorCount = 0;
-    uint32_t lastGravityVectorMs = 0;
+    uint32_t accelerationCallbackCount = 0;
+    uint32_t accelerationInvalidPayloadCount = 0;
+    uint32_t accelerationSampleCount = 0;
+    uint32_t lastAccelerationSampleMs = 0;
     uint32_t sensorPollCount = 0;
 #else
     bool wakeRequested = false;
@@ -43,8 +46,9 @@ class BHI260APSensor : public MotionSensor
 #endif
 
 #ifdef T_LORA_PAGER
-    static void onGravityVector(uint8_t sensor_id, const uint8_t *data, uint32_t size, uint64_t *timestamp, void *user_data);
-    void processGravityVector(float x, float y, float z);
+    static void onAcceleration(uint8_t sensor_id, const uint8_t *data, uint32_t size, uint64_t *timestamp, void *user_data);
+    void processPickupSample(float x, float y, float z, uint64_t sampleMs);
+    void resetPickupGesture();
 #else
     // Fires from sensor.update() when the fusion hub reports a wrist tilt.
     static void onWristTilt(uint8_t sensor_id, const uint8_t *data, uint32_t size, uint64_t *timestamp, void *user_data);
